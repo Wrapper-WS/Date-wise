@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.app.TimePickerDialog
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -10,12 +11,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,10 +70,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -184,24 +193,48 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val modes = listOf(
-                        ThemeMode.SYSTEM to stringResource(R.string.theme_system),
-                        ThemeMode.NIGHT to stringResource(R.string.theme_night),
-                        ThemeMode.DAY to stringResource(R.string.theme_day),
-                    )
-                    modes.forEach { (mode, label) ->
-                        FilterChip(
-                            selected = preferences.themeMode == mode,
-                            onClick = { onSetThemeMode(mode) },
-                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("theme_chip_${mode.name.lowercase()}"),
+                val fullSystemLabel = stringResource(R.string.theme_system)
+                val shortSystemLabel = stringResource(R.string.theme_system_short)
+                val nightLabel = stringResource(R.string.theme_night)
+                val dayLabel = stringResource(R.string.theme_day)
+                val chipStyle = MaterialTheme.typography.labelMedium
+                val textMeasurer = rememberTextMeasurer()
+                val density = LocalDensity.current
+
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val slotWidthPx = with(density) { ((maxWidth - 16.dp) / 3f - 16.dp).toPx() }
+                    val followPhoneFits = remember(fullSystemLabel, chipStyle, slotWidthPx) {
+                        val measured = textMeasurer.measure(
+                            text = fullSystemLabel,
+                            style = chipStyle,
+                            maxLines = 1,
+                            softWrap = false,
                         )
+                        measured.size.width <= slotWidthPx
+                    }
+                    val systemLabel = if (followPhoneFits) fullSystemLabel else shortSystemLabel
+                    val modes = listOf(
+                        ThemeMode.SYSTEM to systemLabel,
+                        ThemeMode.NIGHT to nightLabel,
+                        ThemeMode.DAY to dayLabel,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        modes.forEach { (mode, label) ->
+                            SettingsOptionChip(
+                                label = label,
+                                selected = preferences.themeMode == mode,
+                                onClick = { onSetThemeMode(mode) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .testTag("theme_chip_${mode.name.lowercase()}"),
+                            )
+                        }
                     }
                 }
             }
@@ -290,15 +323,15 @@ fun SettingsScreen(
                                 ?.getItemAt(0)
                                 ?.coerceToText(context)
                                 ?.toString()
-                                ?.trim()
                                 .orEmpty()
-                            if (pasted.isNotEmpty()) {
+                            if (pasted.isNotBlank()) {
                                 onSaveReadingKey(pasted)
                                 readingKeyInput = ""
                             }
                         },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         modifier = Modifier
-                            .height(54.dp)
+                            .heightIn(min = 54.dp)
                             .testTag("flyer_key_paste_button"),
                         shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                         border = BorderStroke(1.dp, semantic.cardBorder),
@@ -306,15 +339,18 @@ fun SettingsScreen(
                         Text(
                             text = stringResource(R.string.paste_button),
                             style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Button(
                         onClick = {
@@ -325,9 +361,10 @@ fun SettingsScreen(
                             onCheckReadingKey(toCheck)
                         },
                         enabled = keyCheckState != KeyCheckUiState.Checking,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
                             .testTag("flyer_key_check_button"),
                         shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                         colors = ButtonDefaults.buttonColors(
@@ -345,6 +382,9 @@ fun SettingsScreen(
                             Text(
                                 text = stringResource(R.string.settings_check_my_key),
                                 style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                                textAlign = TextAlign.Center,
                             )
                         }
                     }
@@ -356,9 +396,10 @@ fun SettingsScreen(
                         },
                         enabled = (maskedSavedReadingKey.isNotEmpty() || readingKeyInput.isNotBlank()) &&
                             keyCheckState != KeyCheckUiState.Checking,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
                             .testTag("flyer_key_remove_button"),
                         shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                         border = BorderStroke(1.dp, semantic.cardBorder),
@@ -366,6 +407,9 @@ fun SettingsScreen(
                         Text(
                             text = stringResource(R.string.settings_remove_my_key),
                             style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -391,44 +435,98 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    KeyCheckUiState.Failed -> {
+                    is KeyCheckUiState.Failed -> {
+                        var copied by remember(keyCheckState) { mutableStateOf(false) }
                         Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.testTag("flyer_key_status_failed"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ErrorOutline,
-                                contentDescription = null,
-                                tint = semantic.clash,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_key_failed),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = semantic.clash,
-                            )
+                        Column(modifier = Modifier.testTag("flyer_key_status_failed")) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = semantic.clash,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = keyCheckState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = semantic.clash,
+                                )
+                            }
+                            if (!keyCheckState.diagnosticsText.isNullOrBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        clipboard?.setPrimaryClip(
+                                            ClipData.newPlainText("Datewise details", keyCheckState.diagnosticsText),
+                                        )
+                                        copied = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("flyer_key_copy_details_button"),
+                                ) {
+                                    Text(
+                                        text = if (copied) {
+                                            stringResource(R.string.details_copied)
+                                        } else {
+                                            stringResource(R.string.action_copy_details)
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = semantic.softText,
+                                    )
+                                }
+                            }
                         }
                     }
-                    KeyCheckUiState.Offline -> {
+                    is KeyCheckUiState.Offline -> {
+                        var copied by remember(keyCheckState) { mutableStateOf(false) }
                         Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.testTag("flyer_key_status_offline"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.WifiOff,
-                                contentDescription = null,
-                                tint = semantic.headsUp,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_key_offline),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = semantic.headsUp,
-                            )
+                        Column(modifier = Modifier.testTag("flyer_key_status_offline")) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.WifiOff,
+                                    contentDescription = null,
+                                    tint = semantic.headsUp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_key_offline),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = semantic.headsUp,
+                                )
+                            }
+                            if (!keyCheckState.diagnosticsText.isNullOrBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        clipboard?.setPrimaryClip(
+                                            ClipData.newPlainText("Datewise details", keyCheckState.diagnosticsText),
+                                        )
+                                        copied = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("flyer_key_copy_details_button"),
+                                ) {
+                                    Text(
+                                        text = if (copied) {
+                                            stringResource(R.string.details_copied)
+                                        } else {
+                                            stringResource(R.string.action_copy_details)
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = semantic.softText,
+                                    )
+                                }
+                            }
                         }
                     }
                     KeyCheckUiState.Idle, KeyCheckUiState.Checking -> Unit
@@ -466,7 +564,14 @@ fun SettingsScreen(
                                 preferences.defaultReminderMorningOf,
                             )
                         },
-                        label = { Text(stringResource(R.string.reminder_day_before), style = MaterialTheme.typography.labelMedium) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.reminder_day_before),
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                     FilterChip(
                         selected = preferences.defaultReminderTwoHours,
@@ -478,7 +583,14 @@ fun SettingsScreen(
                                 preferences.defaultReminderMorningOf,
                             )
                         },
-                        label = { Text(stringResource(R.string.reminder_two_hours), style = MaterialTheme.typography.labelMedium) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.reminder_two_hours),
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                     FilterChip(
                         selected = preferences.defaultReminderThirtyMins,
@@ -490,7 +602,14 @@ fun SettingsScreen(
                                 preferences.defaultReminderMorningOf,
                             )
                         },
-                        label = { Text(stringResource(R.string.reminder_thirty_mins), style = MaterialTheme.typography.labelMedium) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.reminder_thirty_mins),
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                     FilterChip(
                         selected = preferences.defaultReminderMorningOf,
@@ -502,7 +621,14 @@ fun SettingsScreen(
                                 !preferences.defaultReminderMorningOf,
                             )
                         },
-                        label = { Text(stringResource(R.string.reminder_morning_of), style = MaterialTheme.typography.labelMedium) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.reminder_morning_of),
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                 }
             }
@@ -550,21 +676,12 @@ fun SettingsScreen(
                     color = semantic.softText,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf(30, 60, 90, 120).forEach { mins ->
-                        FilterChip(
-                            selected = preferences.tightGapMinutes == mins,
-                            onClick = { onSetTightGapMinutes(mins) },
-                            label = { Text("${mins}m", style = MaterialTheme.typography.labelMedium) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("gap_chip_$mins"),
-                        )
-                    }
-                }
+                SettingsOptionChipRow(
+                    options = listOf(30 to "30m", 60 to "60m", 90 to "90m", 120 to "120m"),
+                    selectedValue = preferences.tightGapMinutes,
+                    onSelect = onSetTightGapMinutes,
+                    tagPrefix = "gap_chip_",
+                )
             }
         }
 
@@ -606,14 +723,19 @@ fun SettingsScreen(
                                 context.startActivity(reminderScheduler.buildExactAlarmSettingsIntent())
                             }
                         },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 52.dp)
                             .testTag("settings_exact_alarms_button"),
                         shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                         border = BorderStroke(1.dp, semantic.headsUp.copy(alpha = 0.6f)),
                     ) {
-                        Text("Allow exact reminders", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "Allow exact reminders",
+                            style = MaterialTheme.typography.labelLarge,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                 }
@@ -623,21 +745,27 @@ fun SettingsScreen(
                             context.startActivity(reminderScheduler.buildBatterySettingsIntent())
                         }
                     },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("settings_battery_help_button"),
                     shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                     border = BorderStroke(1.dp, semantic.cardBorder),
                 ) {
-                    Text("Open battery settings", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "Open battery settings",
+                        style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
+                    )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = onTestReminder,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("settings_test_reminder_button"),
                     shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
@@ -651,6 +779,7 @@ fun SettingsScreen(
                     Text(
                         text = stringResource(R.string.check_my_reminders),
                         style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
@@ -788,21 +917,12 @@ fun SettingsScreen(
                         color = semantic.softText,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf(150 to "150 m", 300 to "300 m", 600 to "600 m").forEach { (meters, label) ->
-                            FilterChip(
-                                selected = preferences.placeDefaultRadiusMeters == meters,
-                                onClick = { onSetPlaceDefaultRadius(meters) },
-                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("settings_place_radius_$meters"),
-                            )
-                        }
-                    }
+                    SettingsOptionChipRow(
+                        options = listOf(150 to "150 m", 300 to "300 m", 600 to "600 m"),
+                        selectedValue = preferences.placeDefaultRadiusMeters,
+                        onSelect = onSetPlaceDefaultRadius,
+                        tagPrefix = "settings_place_radius_",
+                    )
 
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
@@ -811,21 +931,12 @@ fun SettingsScreen(
                         color = semantic.softText,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf(1 to "1 hour", 2 to "2 hours", 4 to "4 hours").forEach { (hrs, label) ->
-                            FilterChip(
-                                selected = preferences.placeCooldownHours == hrs,
-                                onClick = { onSetPlaceCooldownHours(hrs) },
-                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("settings_place_cooldown_$hrs"),
-                            )
-                        }
-                    }
+                    SettingsOptionChipRow(
+                        options = listOf(1 to "1 hour", 2 to "2 hours", 4 to "4 hours"),
+                        selectedValue = preferences.placeCooldownHours,
+                        onSelect = onSetPlaceCooldownHours,
+                        tagPrefix = "settings_place_cooldown_",
+                    )
 
                     Spacer(modifier = Modifier.height(12.dp))
                     SettingsToggleRow(
@@ -845,7 +956,9 @@ fun SettingsScreen(
                     if (preferences.placeQuietHoursEnabled) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedButton(
@@ -860,12 +973,18 @@ fun SettingsScreen(
                                         false,
                                     ).show()
                                 },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp),
+                                    .fillMaxHeight()
+                                    .heightIn(min = 52.dp),
                                 shape = RoundedCornerShape(12.dp),
                             ) {
-                                Text("From ${PlaceRuleEvaluator.formatHourMinute(preferences.placeQuietStartHour, 0)}")
+                                Text(
+                                    text = "From ${PlaceRuleEvaluator.formatHourMinute(preferences.placeQuietStartHour, 0)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    textAlign = TextAlign.Center,
+                                )
                             }
                             OutlinedButton(
                                 onClick = {
@@ -879,12 +998,18 @@ fun SettingsScreen(
                                         false,
                                     ).show()
                                 },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp),
+                                    .fillMaxHeight()
+                                    .heightIn(min = 52.dp),
                                 shape = RoundedCornerShape(12.dp),
                             ) {
-                                Text("To ${PlaceRuleEvaluator.formatHourMinute(preferences.placeQuietEndHour, 0)}")
+                                Text(
+                                    text = "To ${PlaceRuleEvaluator.formatHourMinute(preferences.placeQuietEndHour, 0)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    textAlign = TextAlign.Center,
+                                )
                             }
                         }
                     }
@@ -892,9 +1017,10 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = onOpenCheckPlaceReminders,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 52.dp)
                             .testTag("settings_check_place_reminders"),
                         shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                         border = BorderStroke(1.dp, semantic.place.copy(alpha = 0.55f)),
@@ -909,6 +1035,7 @@ fun SettingsScreen(
                         Text(
                             text = stringResource(R.string.settings_place_check),
                             style = MaterialTheme.typography.labelLarge,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -927,9 +1054,10 @@ fun SettingsScreen(
                         }
                         context.startActivity(Intent.createChooser(shareIntent, "Share my schedule"))
                     },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("settings_share_schedule_button"),
                     shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                     border = BorderStroke(1.dp, semantic.cardBorder),
@@ -943,6 +1071,7 @@ fun SettingsScreen(
                     Text(
                         text = stringResource(R.string.settings_share_schedule),
                         style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
                     )
                 }
 
@@ -971,9 +1100,10 @@ fun SettingsScreen(
 
                 OutlinedButton(
                     onClick = { showClearConfirm = true },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("settings_clear_data_button"),
                     shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                     border = BorderStroke(1.dp, semantic.clash.copy(alpha = 0.5f)),
@@ -989,6 +1119,7 @@ fun SettingsScreen(
                         text = "Clear all my data",
                         style = MaterialTheme.typography.labelLarge,
                         color = semantic.clash,
+                        textAlign = TextAlign.Center,
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -1157,5 +1288,137 @@ private fun SettingsToggleRow(
             onCheckedChange = onCheckedChange,
             modifier = Modifier.testTag(tag),
         )
+    }
+}
+
+/**
+ * Equal-height single-line selectable chip that never clips or misaligns across font sizes.
+ */
+@Composable
+private fun SettingsOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val semantic = DatewiseThemeTokens.semantic
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+    } else {
+        semantic.cardBorder
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier.heightIn(min = 48.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/**
+ * Renders equal-width single-line option chips in one row when they fit comfortably at the active
+ * font scale, or cleanly wraps into balanced 2-column rows at very large font sizes so text never clips.
+ */
+@Composable
+private fun <T> SettingsOptionChipRow(
+    options: List<Pair<T, String>>,
+    selectedValue: T,
+    onSelect: (T) -> Unit,
+    tagPrefix: String,
+) {
+    val chipStyle = MaterialTheme.typography.labelMedium
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val count = options.size.coerceAtLeast(1)
+        val totalGap = 8.dp * (count - 1)
+        val slotWidthPx = with(density) { ((maxWidth - totalGap) / count - 16.dp).toPx() }
+        val allFitOneRow = remember(options, chipStyle, slotWidthPx) {
+            options.all { (_, label) ->
+                textMeasurer.measure(
+                    text = label,
+                    style = chipStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                ).size.width <= slotWidthPx
+            }
+        }
+
+        if (allFitOneRow) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.forEach { (value, label) ->
+                    SettingsOptionChip(
+                        label = label,
+                        selected = selectedValue == value,
+                        onClick = { onSelect(value) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .testTag("$tagPrefix$value"),
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowItems.forEach { (value, label) ->
+                            SettingsOptionChip(
+                                label = label,
+                                selected = selectedValue == value,
+                                onClick = { onSelect(value) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .testTag("$tagPrefix$value"),
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
     }
 }

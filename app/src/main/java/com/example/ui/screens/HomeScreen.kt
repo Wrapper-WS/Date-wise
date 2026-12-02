@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -350,7 +351,11 @@ fun HomeScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         waitingItems.forEach { item ->
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onWaitingItemClick(item) }
+                                    .padding(vertical = 4.dp)
+                                    .testTag("waiting_row_${item.id}"),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -363,7 +368,7 @@ fun HomeScreen(
                                         text = if (item.waitingStatus == WaitingStatus.READY) {
                                             "Ready to check"
                                         } else {
-                                            "Saved while offline"
+                                            "Tap to try reading again"
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurface,

@@ -13,14 +13,13 @@ import com.example.data.ai.ExtractedEventDraft
 import com.example.data.ai.ExtractionResult
 import com.example.data.ai.FlyerImageStore
 import com.example.data.ai.GeminiApiFlyerReaderRepository
+import com.example.data.ai.ReadingFailureReason
 import com.example.data.local.DatewiseDatabase
 import com.example.data.local.LocalScheduleRepository
 import com.example.data.local.WaitingKind
 import com.example.data.local.WaitingStatus
 import com.example.data.prefs.SecureKeyStore
 import com.example.reminders.ReminderScheduler
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -46,23 +45,21 @@ class WaitingQueueWorker(
         var hadTransientFailure = false
 
         for (item in pending) {
-            val outcome = executeWithSingleRetry {
-                when (item.waitingKind) {
-                    WaitingKind.FLYER -> {
-                        val path = item.flyerPath
-                        if (path.isNullOrBlank()) {
-                            ExtractionResult.NothingFound
-                        } else {
-                            flyerReader.readFlyer(path)
-                        }
+            val outcome = when (item.waitingKind) {
+                WaitingKind.FLYER -> {
+                    val path = item.flyerPath
+                    if (path.isNullOrBlank()) {
+                        ExtractionResult.NothingFound()
+                    } else {
+                        flyerReader.readFlyer(path)
                     }
-                    WaitingKind.MESSAGE -> {
-                        val raw = item.rawText
-                        if (raw.isNullOrBlank()) {
-                            ExtractionResult.NothingFound
-                        } else {
-                            flyerReader.readMessage(raw)
-                        }
+                }
+                WaitingKind.MESSAGE -> {
+                    val raw = item.rawText
+                    if (raw.isNullOrBlank()) {
+                        ExtractionResult.NothingFound()
+                    } else {
+                        flyerReader.readMessage(raw)
                     }
                 }
             }
@@ -82,11 +79,22 @@ class WaitingQueueWorker(
                 ExtractionResult.NotConfigured -> {
                     return Result.success()
                 }
-                ExtractionResult.NothingFound -> {
+                is ExtractionResult.NothingFound -> {
                     // Keep in queue so the user can still delete or type it manually
                 }
-                is ExtractionResult.Error -> {
-                    hadTransientFailure = true
+                is ExtractionResult.Failure -> {
+                    when (outcome.reason) {
+                        ReadingFailureReason.KEY_REJECTED,
+                        ReadingFailureReason.MODEL_PROBLEM,
+                        -> return Result.success()
+                        ReadingFailureReason.NO_INTERNET,
+                        ReadingFailureReason.GOOGLE_BUSY,
+                        ReadingFailureReason.TOO_MANY_REQUESTS,
+                        -> hadTransientFailure = true
+                        ReadingFailureReason.UNREADABLE_REPLY,
+                        ReadingFailureReason.NOTHING_FOUND,
+                        -> Unit
+                    }
                 }
             }
         }
@@ -100,31 +108,6 @@ class WaitingQueueWorker(
         } else {
             Result.success()
         }
-    }
-
-    private suspend fun executeWithSingleRetry(
-        block: suspend () -> ExtractionResult,
-    ): ExtractionResult {
-        var lastResult: ExtractionResult = ExtractionResult.Error("Temporary failure")
-        repeat(2) {
-            val outcome = try {
-                block()
-            } catch (e: CancellationException) {
-                if (e !is TimeoutCancellationException) throw e
-                ExtractionResult.Error("Timed out")
-            } catch (_: Exception) {
-                ExtractionResult.Error("Temporary failure")
-            }
-            when (outcome) {
-                is ExtractionResult.Success,
-                ExtractionResult.NotConfigured,
-                -> return outcome
-                ExtractionResult.NothingFound,
-                is ExtractionResult.Error,
-                -> lastResult = outcome
-            }
-        }
-        return lastResult
     }
 }
 

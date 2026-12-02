@@ -47,10 +47,19 @@
     <!-- Errors & Missing (Approved Wording) -->
     <string name="error_nothing_found">We could not find an event in this. You can type it yourself.</string>
     <string name="error_no_date">We could not find the date. Please choose one.</string>
-    <string name="error_could_not_read">We could not read this. Try again, enter it yourself, or keep it for later.</string>
+    <string name="error_could_not_read">We got an answer but could not understand it. Try again.</string>
+    <string name="error_key_rejected">Google did not accept your key. Check it in Settings.</string>
+    <string name="error_model_changed">The reading service has changed. Please update Datewise.</string>
+    <string name="error_too_many_requests">Too many requests right now. Wait a minute and try again.</string>
+    <string name="error_google_busy">Google is busy right now. Try again in a moment.</string>
+    <string name="error_no_internet">No internet right now. Try again when you are online.</string>
+    <string name="error_bad_reply">We got an answer but could not understand it. Try again.</string>
     <string name="error_not_set_up">Reading flyers is not set up on this phone yet.</string>
     <string name="action_try_again">Try again</string>
     <string name="action_keep_for_later">Keep for later</string>
+    <string name="action_copy_details">Copy details</string>
+    <string name="details_copied">Details copied.</string>
+    <string name="saved_for_later_notice">Saved to your waiting list.</string>
 
     <!-- Clash & Status (Approved Wording) -->
     <string name="clash_overlap">This overlaps with %1$s at %2$s.</string>
@@ -108,6 +117,7 @@
     <string name="settings_share_schedule">Share my schedule</string>
     <string name="settings_theme_title">Appearance</string>
     <string name="theme_system">Follow phone</string>
+    <string name="theme_system_short">Phone</string>
     <string name="theme_night">Night</string>
     <string name="theme_day">Day</string>
     <string name="free_day_checker_title">Is this day free?</string>
@@ -128,7 +138,7 @@
     <string name="settings_remove_my_key">Remove my key</string>
     <string name="settings_flyer_key_help">Paste the key you got from Google AI Studio. It stays on this phone and is never shared.</string>
     <string name="settings_key_works">Your key works. Flyer reading is ready.</string>
-    <string name="settings_key_failed">That key did not work. Check it and try again.</string>
+    <string name="settings_key_failed">Google did not accept this key. Check that you copied all of it.</string>
     <string name="settings_key_offline">No internet right now. Try again when you are online.</string>
     <string name="settings_key_removed">Your reading key has been removed from this phone.</string>
     <string name="cd_reading_key">Reading key</string>

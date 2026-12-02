@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -859,10 +860,11 @@ fun ZoomableFlyerDialog(
 @Composable
 fun ReadingStatusOverlay(
     state: ReadingUiState,
-    onRetry: (flyerPath: String?, messageText: String?) -> Unit,
+    onRetry: (flyerPath: String?, messageText: String?, waitingItemId: Long?) -> Unit,
     onSetItUp: () -> Unit = {},
     onTypeYourself: () -> Unit,
-    onKeepForLater: (flyerPath: String?, messageText: String?) -> Unit,
+    onKeepForLater: (flyerPath: String?, messageText: String?, waitingItemId: Long?) -> Unit,
+    onDetailsCopied: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     when (state) {
@@ -951,6 +953,9 @@ fun ReadingStatusOverlay(
             }
         }
         is ReadingUiState.Error -> {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            var copied by androidx.compose.runtime.remember(state) { androidx.compose.runtime.mutableStateOf(false) }
+
             Dialog(onDismissRequest = onDismiss) {
                 DatewiseCard {
                     Text(
@@ -958,7 +963,36 @@ fun ReadingStatusOverlay(
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    if (!state.diagnosticsText.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        TextButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                    as? android.content.ClipboardManager
+                                clipboard?.setPrimaryClip(
+                                    android.content.ClipData.newPlainText("Datewise details", state.diagnosticsText),
+                                )
+                                copied = true
+                                onDetailsCopied()
+                            },
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("reading_copy_details_button"),
+                        ) {
+                            Text(
+                                text = if (copied) {
+                                    stringResource(R.string.details_copied)
+                                } else {
+                                    stringResource(R.string.action_copy_details)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = DatewiseThemeTokens.semantic.softText,
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
                     if (state.isKeyMissing) {
                         DatewisePrimaryButton(
                             text = stringResource(R.string.action_set_it_up),
@@ -972,7 +1006,9 @@ fun ReadingStatusOverlay(
                     } else if (state.retryFlyerPath != null || state.retryMessageText != null) {
                         DatewisePrimaryButton(
                             text = stringResource(R.string.action_try_again),
-                            onClick = { onRetry(state.retryFlyerPath, state.retryMessageText) },
+                            onClick = {
+                                onRetry(state.retryFlyerPath, state.retryMessageText, state.fromWaitingItemId)
+                            },
                             modifier = Modifier.testTag("reading_retry_button"),
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -984,7 +1020,7 @@ fun ReadingStatusOverlay(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(DatewiseDimens.ButtonHeight)
+                            .heightIn(min = DatewiseDimens.ButtonHeight)
                             .testTag("reading_type_yourself_button"),
                         shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                     ) {
@@ -996,10 +1032,12 @@ fun ReadingStatusOverlay(
                     if (!state.isKeyMissing && (state.retryFlyerPath != null || state.retryMessageText != null)) {
                         Spacer(modifier = Modifier.height(6.dp))
                         TextButton(
-                            onClick = { onKeepForLater(state.retryFlyerPath, state.retryMessageText) },
+                            onClick = {
+                                onKeepForLater(state.retryFlyerPath, state.retryMessageText, state.fromWaitingItemId)
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("reading_keep_later_button"),
                         ) {
                             Text(

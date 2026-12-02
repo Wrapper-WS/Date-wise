@@ -677,11 +677,11 @@ private fun DatewiseMainApp(
 
     ReadingStatusOverlay(
         state = readingState,
-        onRetry = { flyerPath, messageText ->
+        onRetry = { flyerPath, messageText, waitingItemId ->
             if (flyerPath != null) {
-                viewModel.readFlyerFromPath(flyerPath)
+                viewModel.readFlyerFromPath(flyerPath, fromWaitingItemId = waitingItemId)
             } else if (!messageText.isNullOrBlank()) {
-                viewModel.readMessageText(messageText)
+                viewModel.readMessageText(messageText, fromWaitingItemId = waitingItemId)
             }
         },
         onSetItUp = {
@@ -693,8 +693,18 @@ private fun DatewiseMainApp(
             }
         },
         onTypeYourself = { viewModel.startManualEntry() },
-        onKeepForLater = { flyerPath, messageText ->
-            viewModel.keepFailedInputForLater(flyerPath, messageText)
+        onKeepForLater = { flyerPath, messageText, waitingItemId ->
+            viewModel.keepFailedInputForLater(flyerPath, messageText, waitingItemId)
+            if (currentRoute != Routes.HOME) {
+                navController.navigate(Routes.HOME) {
+                    popUpTo(Routes.HOME) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+        },
+        onDetailsCopied = {
+            viewModel.showNotice(context.getString(R.string.details_copied))
         },
         onDismiss = { viewModel.dismissReadingError() },
     )

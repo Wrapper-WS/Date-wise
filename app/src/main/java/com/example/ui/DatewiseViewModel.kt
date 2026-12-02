@@ -16,6 +16,9 @@ import com.example.data.ai.FlyerImageStore
 import com.example.data.ai.FlyerReaderRepository
 import com.example.data.ai.GeminiApiFlyerReaderRepository
 import com.example.data.ai.KeyCheckResult
+import com.example.data.ai.ReadingDiagnostics
+import com.example.data.ai.ReadingFailureReason
+import com.example.data.ai.ReadingStep
 import com.example.data.local.DatewiseDatabase
 import com.example.data.local.EventEntity
 import com.example.data.local.EventSourceType
@@ -30,6 +33,7 @@ import com.example.data.local.WaitingItemEntity
 import com.example.data.local.WaitingKind
 import com.example.data.local.WaitingStatus
 import com.example.data.prefs.PreferencesRepository
+import com.example.data.prefs.SecureKeyMasker
 import com.example.data.prefs.SecureKeyStore
 import com.example.data.prefs.UserPreferences
 import com.example.domain.DateTimeFormatting
@@ -62,8 +66,10 @@ sealed interface ReadingUiState {
     data class Loading(val label: String, val flyerPath: String? = null) : ReadingUiState
     data class Error(
         val message: String,
+        val diagnosticsText: String? = null,
         val retryFlyerPath: String? = null,
         val retryMessageText: String? = null,
+        val fromWaitingItemId: Long? = null,
         val isKeyMissing: Boolean = false,
     ) : ReadingUiState
 }
@@ -72,8 +78,13 @@ sealed interface KeyCheckUiState {
     data object Idle : KeyCheckUiState
     data object Checking : KeyCheckUiState
     data object Success : KeyCheckUiState
-    data object Failed : KeyCheckUiState
-    data object Offline : KeyCheckUiState
+    data class Failed(
+        val message: String,
+        val diagnosticsText: String? = null,
+    ) : KeyCheckUiState
+    data class Offline(
+        val diagnosticsText: String? = null,
+    ) : KeyCheckUiState
 }
 
 data class CheckSession(
@@ -202,7 +213,7 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveReadingKey(rawKey: String) {
-        val cleaned = rawKey.trim()
+        val cleaned = SecureKeyMasker.cleanKey(rawKey)
         if (cleaned.isEmpty()) return
         secureKeyStore.saveKey(cleaned)
         _maskedSavedReadingKey.value = secureKeyStore.getMaskedSavedKey()
@@ -212,20 +223,31 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
 
     fun checkReadingKey(inputKey: String) {
         viewModelScope.launch {
-            val trimmedInput = inputKey.trim()
-            if (trimmedInput.isNotEmpty()) {
-                secureKeyStore.saveKey(trimmedInput)
+            val cleanedInput = SecureKeyMasker.cleanKey(inputKey)
+            if (cleanedInput.isNotEmpty()) {
+                secureKeyStore.saveKey(cleanedInput)
                 _maskedSavedReadingKey.value = secureKeyStore.getMaskedSavedKey()
             }
 
             if (!isNetworkConnected()) {
-                _keyCheckState.value = KeyCheckUiState.Offline
+                val diag = ReadingDiagnostics(
+                    step = ReadingStep.CHECKING_KEY.label,
+                    responseCode = "offline",
+                )
+                _keyCheckState.value = KeyCheckUiState.Offline(diag.toPlainText())
                 return@launch
             }
 
             val keyToCheck = DatewiseAiConfig.resolvedApiKey(secureKeyStore.getSavedKey())
             if (keyToCheck.isEmpty()) {
-                _keyCheckState.value = KeyCheckUiState.Failed
+                val diag = ReadingDiagnostics(
+                    step = ReadingStep.CHECKING_KEY.label,
+                    responseCode = "empty_key",
+                )
+                _keyCheckState.value = KeyCheckUiState.Failed(
+                    message = appContext.getString(R.string.settings_key_failed),
+                    diagnosticsText = diag.toPlainText(),
+                )
                 return@launch
             }
 
@@ -236,8 +258,17 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                     processPendingWaitingQueue()
                     KeyCheckUiState.Success
                 }
-                KeyCheckResult.Invalid -> KeyCheckUiState.Failed
-                KeyCheckResult.Offline -> KeyCheckUiState.Offline
+                is KeyCheckResult.Rejected -> KeyCheckUiState.Failed(
+                    message = appContext.getString(R.string.settings_key_failed),
+                    diagnosticsText = outcome.diagnostics.toPlainText(),
+                )
+                is KeyCheckResult.Offline -> KeyCheckUiState.Offline(
+                    diagnosticsText = outcome.diagnostics.toPlainText(),
+                )
+                is KeyCheckResult.TemporaryError -> KeyCheckUiState.Failed(
+                    message = messageForFailureReason(outcome.reason),
+                    diagnosticsText = outcome.diagnostics.toPlainText(),
+                )
             }
         }
     }
@@ -396,8 +427,14 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val savedPath = imageStore.saveOriginalFromUri(uri)
             if (savedPath == null) {
+                val diag = ReadingDiagnostics(
+                    step = ReadingStep.READING_FLYER.label,
+                    responseCode = "image_error",
+                    modelName = secureKeyStore.getSavedModelName(DatewiseAiConfig.MODEL_NAME),
+                )
                 _readingState.value = ReadingUiState.Error(
-                    message = appContext.getString(R.string.error_could_not_read),
+                    message = appContext.getString(R.string.error_bad_reply),
+                    diagnosticsText = diag.toPlainText(),
                 )
                 return@launch
             }
@@ -405,26 +442,29 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun readFlyerFromPath(flyerPath: String) {
+    fun readFlyerFromPath(flyerPath: String, fromWaitingItemId: Long? = null) {
         viewModelScope.launch {
             if (!flyerReader.hasEffectiveKey()) {
                 _readingState.value = ReadingUiState.Error(
                     message = appContext.getString(R.string.error_not_set_up),
                     retryFlyerPath = null,
                     retryMessageText = null,
+                    fromWaitingItemId = fromWaitingItemId,
                     isKeyMissing = true,
                 )
                 return@launch
             }
 
             if (!isNetworkConnected()) {
-                scheduleRepo.enqueueWaiting(
-                    WaitingItemEntity(
-                        kind = WaitingKind.FLYER.name,
-                        flyerPath = flyerPath,
-                        status = WaitingStatus.WAITING.name,
-                    ),
-                )
+                if (fromWaitingItemId == null) {
+                    scheduleRepo.enqueueWaiting(
+                        WaitingItemEntity(
+                            kind = WaitingKind.FLYER.name,
+                            flyerPath = flyerPath,
+                            status = WaitingStatus.WAITING.name,
+                        ),
+                    )
+                }
                 WaitingQueueScheduler.enqueueWhenOnline(appContext)
                 _readingState.value = ReadingUiState.Idle
                 showNotice(appContext.getString(R.string.offline_notice))
@@ -435,12 +475,17 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                 label = appContext.getString(R.string.reading_flyer),
                 flyerPath = flyerPath,
             )
-            val result = executeWithSingleRetry { flyerReader.readFlyer(flyerPath) }
-            handleExtractionResult(result = result, flyerPath = flyerPath, messageText = null)
+            val result = flyerReader.readFlyer(flyerPath)
+            handleExtractionResult(
+                result = result,
+                flyerPath = flyerPath,
+                messageText = null,
+                fromWaitingItemId = fromWaitingItemId,
+            )
         }
     }
 
-    fun readMessageText(text: String) {
+    fun readMessageText(text: String, fromWaitingItemId: Long? = null) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
 
@@ -450,19 +495,22 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                     message = appContext.getString(R.string.error_not_set_up),
                     retryFlyerPath = null,
                     retryMessageText = null,
+                    fromWaitingItemId = fromWaitingItemId,
                     isKeyMissing = true,
                 )
                 return@launch
             }
 
             if (!isNetworkConnected()) {
-                scheduleRepo.enqueueWaiting(
-                    WaitingItemEntity(
-                        kind = WaitingKind.MESSAGE.name,
-                        rawText = trimmed,
-                        status = WaitingStatus.WAITING.name,
-                    ),
-                )
+                if (fromWaitingItemId == null) {
+                    scheduleRepo.enqueueWaiting(
+                        WaitingItemEntity(
+                            kind = WaitingKind.MESSAGE.name,
+                            rawText = trimmed,
+                            status = WaitingStatus.WAITING.name,
+                        ),
+                    )
+                }
                 WaitingQueueScheduler.enqueueWhenOnline(appContext)
                 _readingState.value = ReadingUiState.Idle
                 showNotice(appContext.getString(R.string.offline_notice))
@@ -470,34 +518,45 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
             }
 
             _readingState.value = ReadingUiState.Loading(appContext.getString(R.string.reading_message))
-            val result = executeWithSingleRetry { flyerReader.readMessage(trimmed) }
-            handleExtractionResult(result = result, flyerPath = null, messageText = trimmed)
+            val result = flyerReader.readMessage(trimmed)
+            handleExtractionResult(
+                result = result,
+                flyerPath = null,
+                messageText = trimmed,
+                fromWaitingItemId = fromWaitingItemId,
+            )
         }
     }
 
-    fun keepFailedInputForLater(flyerPath: String?, messageText: String?) {
+    fun keepFailedInputForLater(
+        flyerPath: String?,
+        messageText: String?,
+        existingWaitingItemId: Long? = null,
+    ) {
         viewModelScope.launch {
-            if (flyerPath != null) {
-                scheduleRepo.enqueueWaiting(
-                    WaitingItemEntity(
-                        kind = WaitingKind.FLYER.name,
-                        flyerPath = flyerPath,
-                        status = WaitingStatus.WAITING.name,
-                    ),
-                )
-                WaitingQueueScheduler.enqueueWhenOnline(appContext)
-            } else if (!messageText.isNullOrBlank()) {
-                scheduleRepo.enqueueWaiting(
-                    WaitingItemEntity(
-                        kind = WaitingKind.MESSAGE.name,
-                        rawText = messageText,
-                        status = WaitingStatus.WAITING.name,
-                    ),
-                )
-                WaitingQueueScheduler.enqueueWhenOnline(appContext)
+            if (existingWaitingItemId == null) {
+                if (flyerPath != null) {
+                    scheduleRepo.enqueueWaiting(
+                        WaitingItemEntity(
+                            kind = WaitingKind.FLYER.name,
+                            flyerPath = flyerPath,
+                            status = WaitingStatus.WAITING.name,
+                        ),
+                    )
+                    WaitingQueueScheduler.enqueueWhenOnline(appContext)
+                } else if (!messageText.isNullOrBlank()) {
+                    scheduleRepo.enqueueWaiting(
+                        WaitingItemEntity(
+                            kind = WaitingKind.MESSAGE.name,
+                            rawText = messageText,
+                            status = WaitingStatus.WAITING.name,
+                        ),
+                    )
+                    WaitingQueueScheduler.enqueueWhenOnline(appContext)
+                }
             }
             _readingState.value = ReadingUiState.Idle
-            showNotice(appContext.getString(R.string.offline_notice))
+            showNotice(appContext.getString(R.string.saved_for_later_notice))
         }
     }
 
@@ -542,17 +601,15 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                     return@launch
                 }
             }
-            // If still waiting and online now, try reading immediately
+            // Retry reading while keeping the waiting item intact until saved
             if (isNetworkConnected()) {
                 if (item.waitingKind == WaitingKind.FLYER && item.flyerPath != null) {
-                    scheduleRepo.deleteWaiting(item.id)
-                    readFlyerFromPath(item.flyerPath)
+                    readFlyerFromPath(item.flyerPath, fromWaitingItemId = item.id)
                 } else if (!item.rawText.isNullOrBlank()) {
-                    scheduleRepo.deleteWaiting(item.id)
-                    readMessageText(item.rawText)
+                    readMessageText(item.rawText, fromWaitingItemId = item.id)
                 }
             } else {
-                showNotice(appContext.getString(R.string.offline_notice))
+                showNotice(appContext.getString(R.string.error_no_internet))
             }
         }
     }
@@ -576,10 +633,10 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                 for (item in pending) {
                     val result = when (item.waitingKind) {
                         WaitingKind.FLYER -> item.flyerPath?.let { path ->
-                            executeWithSingleRetry { flyerReader.readFlyer(path) }
+                            flyerReader.readFlyer(path)
                         }
                         WaitingKind.MESSAGE -> item.rawText?.let { raw ->
-                            executeWithSingleRetry { flyerReader.readMessage(raw) }
+                            flyerReader.readMessage(raw)
                         }
                     }
                     if (result is ExtractionResult.Success && result.events.isNotEmpty()) {
@@ -590,7 +647,11 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                             ),
                         )
                         newlyReady += 1
-                    } else if (result is ExtractionResult.NotConfigured) {
+                    } else if (result is ExtractionResult.NotConfigured ||
+                        (result is ExtractionResult.Failure &&
+                            (result.reason == ReadingFailureReason.KEY_REJECTED ||
+                                result.reason == ReadingFailureReason.MODEL_PROBLEM))
+                    ) {
                         break
                     }
                 }
@@ -936,67 +997,38 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /**
-     * Automatically retries once when the call fails, times out (20s), or returns nothing usable.
-     * Never retries when the API key is not configured.
-     */
-    private suspend fun executeWithSingleRetry(
-        block: suspend () -> ExtractionResult,
-    ): ExtractionResult {
-        var lastResult: ExtractionResult = ExtractionResult.Error(
-            appContext.getString(R.string.error_could_not_read),
-        )
-        repeat(2) { attempt ->
-            val outcome = try {
-                block()
-            } catch (e: CancellationException) {
-                if (e !is TimeoutCancellationException) throw e
-                ExtractionResult.Error(appContext.getString(R.string.error_could_not_read))
-            } catch (_: Exception) {
-                ExtractionResult.Error(appContext.getString(R.string.error_could_not_read))
-            }
-
-            when (outcome) {
-                is ExtractionResult.Success,
-                ExtractionResult.NotConfigured,
-                -> return outcome
-                ExtractionResult.NothingFound,
-                is ExtractionResult.Error,
-                -> {
-                    lastResult = outcome
-                    if (attempt == 0 && !isNetworkConnected()) {
-                        return lastResult
-                    }
-                }
-            }
-        }
-        return lastResult
+    private fun messageForFailureReason(reason: ReadingFailureReason): String = when (reason) {
+        ReadingFailureReason.KEY_REJECTED -> appContext.getString(R.string.error_key_rejected)
+        ReadingFailureReason.MODEL_PROBLEM -> appContext.getString(R.string.error_model_changed)
+        ReadingFailureReason.TOO_MANY_REQUESTS -> appContext.getString(R.string.error_too_many_requests)
+        ReadingFailureReason.GOOGLE_BUSY -> appContext.getString(R.string.error_google_busy)
+        ReadingFailureReason.NO_INTERNET -> appContext.getString(R.string.error_no_internet)
+        ReadingFailureReason.UNREADABLE_REPLY -> appContext.getString(R.string.error_bad_reply)
+        ReadingFailureReason.NOTHING_FOUND -> appContext.getString(R.string.error_nothing_found)
     }
 
     private suspend fun handleExtractionResult(
         result: ExtractionResult,
         flyerPath: String?,
         messageText: String?,
+        fromWaitingItemId: Long? = null,
     ) {
-        // If connectivity dropped during the attempt, place straight onto the waiting list
-        if (result is ExtractionResult.Error && !isNetworkConnected()) {
-            keepFailedInputForLater(flyerPath, messageText)
-            return
-        }
-
         when (result) {
             is ExtractionResult.Success -> {
                 _readingState.value = ReadingUiState.Idle
                 _checkSession.value = CheckSession(
                     drafts = result.events,
+                    fromWaitingItemId = fromWaitingItemId,
                 )
                 _navigateToCheckTrigger.value += 1
             }
-            ExtractionResult.NothingFound -> {
+            is ExtractionResult.NothingFound -> {
                 _readingState.value = ReadingUiState.Error(
                     message = appContext.getString(R.string.error_nothing_found),
+                    diagnosticsText = result.diagnostics?.toPlainText(),
                     retryFlyerPath = flyerPath,
                     retryMessageText = messageText,
+                    fromWaitingItemId = fromWaitingItemId,
                 )
             }
             ExtractionResult.NotConfigured -> {
@@ -1004,14 +1036,17 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                     message = appContext.getString(R.string.error_not_set_up),
                     retryFlyerPath = null,
                     retryMessageText = null,
+                    fromWaitingItemId = fromWaitingItemId,
                     isKeyMissing = true,
                 )
             }
-            is ExtractionResult.Error -> {
+            is ExtractionResult.Failure -> {
                 _readingState.value = ReadingUiState.Error(
-                    message = appContext.getString(R.string.error_could_not_read),
+                    message = messageForFailureReason(result.reason),
+                    diagnosticsText = result.diagnostics.toPlainText(),
                     retryFlyerPath = flyerPath,
                     retryMessageText = messageText,
+                    fromWaitingItemId = fromWaitingItemId,
                 )
             }
         }
