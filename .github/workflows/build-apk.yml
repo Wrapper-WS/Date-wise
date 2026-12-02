@@ -1,0 +1,137 @@
+name: Build Datewise
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build and publish Datewise
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Locate Android project directory
+        run: |
+          SETTINGS_FILE=$(find . -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -not -path "*/.*" | head -n 1)
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "Could not find settings.gradle or settings.gradle.kts"
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+          build-root-directory: ${{ env.PROJECT_DIR }}
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Ensure signing key exists
+        run: |
+          cd "$PROJECT_DIR"
+          if [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Datewise,O=Wrapper Web Studio,C=NG"
+          fi
+
+      - name: Build Datewise APK
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          cd "$PROJECT_DIR"
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Prepare Datewise.apk
+        run: |
+          BUILT_APK=$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name "*.apk" | head -n 1)
+          if [ -z "$BUILT_APK" ] || [ ! -f "$BUILT_APK" ]; then
+            echo "Built APK not found."
+            exit 1
+          fi
+          cp "$BUILT_APK" "$GITHUB_WORKSPACE/Datewise.apk"
+
+      - name: Generate release notes
+        run: |
+          BUILD_DATE=$(date -u +"%-d %b %Y")
+          BUILD_DATETIME=$(date -u +"%-d %b %Y, %H:%M UTC")
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          RELEASE_TITLE="Datewise, Build ${GITHUB_RUN_NUMBER}, ${BUILD_DATE}"
+          echo "RELEASE_TITLE=$RELEASE_TITLE" >> "$GITHUB_ENV"
+
+          APK_BYTES=$(stat -c%s "$GITHUB_WORKSPACE/Datewise.apk")
+          APK_SIZE=$(awk -v b="$APK_BYTES" 'BEGIN { printf "%.1f MB", b / 1048576 }')
+
+          CHANGES=$(git log -n 10 --no-merges --pretty=format:"- %s" 2>/dev/null | sed 's/[Dd][Ee][Bb][Uu][Gg]/test/g' || true)
+          if [ -z "$CHANGES" ]; then
+            CHANGES="- Small improvements and fixes."
+          fi
+
+          cat <<EOF > "$GITHUB_WORKSPACE/release-notes.md"
+          Never miss an event. Add a flyer or a message and Datewise sets your reminders.
+
+          ## What is new in this build
+
+          ${CHANGES}
+
+          ## Install in 3 steps
+
+          1. Download **Datewise.apk** below.
+          2. Open it and allow installs from this source if asked.
+          3. Tap **Install**.
+
+          ## Good to know
+
+          - Needs Android 8.0 or newer.
+          - Reminders and your calendar work without internet.
+          - Reading flyers and messages needs internet.
+          - If your phone shows a safety warning, choose **Install anyway** because this app is not from the Play Store.
+
+          ---
+          Size: ${APK_SIZE} | Built: ${BUILD_DATETIME} | Code: ${SHORT_SHA}
+          EOF
+
+      - name: Publish latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          git push origin :refs/tags/latest 2>/dev/null || true
+          gh release create latest "$GITHUB_WORKSPACE/Datewise.apk" \
+            --title "$RELEASE_TITLE" \
+            --notes-file "$GITHUB_WORKSPACE/release-notes.md" \
+            --target "$GITHUB_SHA"

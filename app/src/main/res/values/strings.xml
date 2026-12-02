@@ -1,0 +1,192 @@
+<resources>
+    <string name="app_name">Datewise</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_calendar">Calendar</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_add">Add</string>
+
+    <!-- Welcome & Setup (Approved Wording) -->
+    <string name="welcome_title">Never miss an event again</string>
+    <string name="welcome_subtitle">Add a flyer or a message and Datewise sets your reminders.</string>
+    <string name="welcome_cta">Get started</string>
+    <string name="privacy_note">When you scan a flyer or paste a message, it is sent to be read, and nothing else leaves your phone.</string>
+    <string name="setup_reminders_title">Keep reminders on time</string>
+    <string name="setup_allow_notifications">Allow notifications</string>
+    <string name="setup_notifications_on">Notifications are on</string>
+    <string name="setup_keep_awake">Allow Datewise to keep running</string>
+    <string name="setup_phone_tip">On Tecno, Infinix, Itel, and Xiaomi phones, also turn on Auto-start in your phone settings so reminders ring even when the screen is off.</string>
+    <string name="setup_continue">Continue to my schedule</string>
+
+    <!-- Add Choices & Reading (Approved Wording) -->
+    <string name="add_sheet_title">Add an event</string>
+    <string name="add_scan_flyer">Scan a flyer</string>
+    <string name="add_scan_flyer_sub">Take a photo or choose from your gallery</string>
+    <string name="add_take_photo">Take a photo</string>
+    <string name="add_choose_gallery">Choose from gallery</string>
+    <string name="add_paste_message">Paste a message</string>
+    <string name="add_paste_message_sub">Paste an invite or chat message</string>
+    <string name="add_type_yourself">Type it yourself</string>
+    <string name="add_type_yourself_sub">Enter the event details manually</string>
+    <string name="reading_flyer">Reading your flyer...</string>
+    <string name="reading_message">Reading your message...</string>
+    <string name="paste_button">Paste</string>
+    <string name="read_message_button">Read message</string>
+    <string name="paste_placeholder">Paste a WhatsApp invite or event message here</string>
+
+    <!-- Check Screen (Approved Wording) -->
+    <string name="check_title">Check the details</string>
+    <string name="edit_title">Edit event</string>
+    <string name="unsure_label">Please check</string>
+    <string name="save_to_schedule">Save to my schedule</string>
+    <string name="save_changes">Save changes</string>
+    <string name="multi_event_header">We found %1$d events. Choose the ones to save.</string>
+    <string name="save_multiple_events">Save %1$d events</string>
+
+    <!-- Errors & Missing (Approved Wording) -->
+    <string name="error_nothing_found">We could not find an event in this. You can type it yourself.</string>
+    <string name="error_no_date">We could not find the date. Please choose one.</string>
+    <string name="error_could_not_read">We could not read this. Try again, enter it yourself, or keep it for later.</string>
+    <string name="error_not_set_up">Reading flyers is not set up on this phone yet.</string>
+    <string name="action_try_again">Try again</string>
+    <string name="action_keep_for_later">Keep for later</string>
+
+    <!-- Clash & Status (Approved Wording) -->
+    <string name="clash_overlap">This overlaps with %1$s at %2$s.</string>
+    <string name="clash_tight">Only %1$s after %2$s. Check you can make it.</string>
+    <string name="clash_same_day">You already have %1$s this day at %2$s. This one is at %3$s.</string>
+    <string name="clash_free">You are free on this day.</string>
+    <string name="clash_save_anyway">Save anyway</string>
+    <string name="clash_change_date">Change the date</string>
+    <string name="clash_not_going">Not going to this one</string>
+    <string name="duplicate_warning">This looks like an event you already saved. Save it again?</string>
+
+    <!-- Day & Event Status (Approved Wording) -->
+    <string name="status_going">Going</string>
+    <string name="status_maybe">Maybe</string>
+    <string name="status_not_going">Not going</string>
+    <string name="day_status_free">Free</string>
+    <string name="day_status_busy">Busy</string>
+    <string name="day_status_clash">Clash</string>
+    <string name="day_status_heads_up">Heads up</string>
+    <string name="day_free_all_day">You are free all day.</string>
+    <string name="day_busy_window">Busy from %1$s to %2$s.</string>
+    <string name="day_busy_all_day">Busy all day.</string>
+    <string name="empty_home">Nothing planned yet. Add your first event.</string>
+    <string name="delete_confirm_title">Delete this event?</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+
+    <!-- Offline Waiting (Approved Wording) -->
+    <string name="offline_notice">No internet right now. We saved this and will read it when you are back online.</string>
+    <string name="waiting_card_singular">1 waiting to be read</string>
+    <string name="waiting_card_plural">%1$d waiting to be read</string>
+    <string name="ready_notice_singular">1 flyer is ready to check.</string>
+    <string name="ready_notice_plural">%1$d flyers are ready to check.</string>
+
+    <!-- Reminders & Awake (Approved Wording) -->
+    <string name="reminder_day_before">The day before at 6:00 pm</string>
+    <string name="reminder_two_hours">2 hours before</string>
+    <string name="reminder_thirty_mins">30 minutes before</string>
+    <string name="reminder_morning_of">Morning of the event</string>
+    <string name="reminder_custom">Custom time</string>
+    <string name="notif_snooze">Snooze 15 minutes</string>
+    <string name="notif_done">Done</string>
+    <string name="notif_open">Open</string>
+    <string name="awake_help">Some phones stop apps in the background, which can make reminders late. Allow Datewise to keep running.</string>
+    <string name="check_my_reminders">Check my reminders</string>
+    <string name="test_reminder_scheduled">A test reminder will ring in 1 minute. Lock your phone and wait.</string>
+    <string name="channel_event_reminders">Event reminders</string>
+    <string name="channel_daily_summary">Daily summary</string>
+
+    <!-- Settings & Calendar (Approved Wording) -->
+    <string name="settings_phone_cal_clash">Also check my phone calendar for clashes</string>
+    <string name="settings_phone_cal_add">Add my events to my phone calendar</string>
+    <string name="settings_clear_data">Clear all my data. This removes every event from this phone.</string>
+    <string name="settings_clear_confirm">Remove every event and saved flyer from this phone?</string>
+    <string name="settings_share_schedule">Share my schedule</string>
+    <string name="settings_theme_title">Appearance</string>
+    <string name="theme_system">Follow phone</string>
+    <string name="theme_night">Night</string>
+    <string name="theme_day">Day</string>
+    <string name="free_day_checker_title">Is this day free?</string>
+    <string name="search_title">Search</string>
+    <string name="search_placeholder">Search events, places, or notes</string>
+    <string name="free_days_toggle">Free days</string>
+
+    <string name="all_day">All day</string>
+    <string name="from_phone_calendar">From phone calendar</string>
+
+    <!-- Place Reminders (Approved Wording) -->
+    <string name="nav_places">Places</string>
+    <string name="place_badge_label">Place</string>
+    <string name="add_place_reminder">Place reminder</string>
+    <string name="add_place_reminder_sub">Remind me when I arrive at or leave a place</string>
+    <string name="places_empty">No place reminders yet. Pick a place and we will remind you when you get there.</string>
+    <string name="place_search_hint">Search for a place</string>
+    <string name="place_not_found">We could not find that place. Try a bigger area, or tap and hold on the map to drop a pin.</string>
+    <string name="place_use_my_spot">Use where I am now</string>
+    <string name="place_note_label">What should we remind you?</string>
+    <string name="place_note_hint">Buy cough syrup</string>
+    <string name="place_name_hint">Pharmacy on Gwarinpa road</string>
+    <string name="place_trigger_arrive">When I arrive</string>
+    <string name="place_trigger_leave">When I leave</string>
+    <string name="place_distance_close">Close (150 m)</string>
+    <string name="place_distance_around">Around (300 m)</string>
+    <string name="place_distance_wide">Wide (600 m, good for roads)</string>
+    <string name="place_repeat_once">Just once</string>
+    <string name="place_repeat_every">Every time</string>
+    <string name="place_repeat_daily">Every time, once a day</string>
+    <string name="place_hours_toggle">Only at certain times</string>
+    <string name="place_save_button">Save place reminder</string>
+    <string name="place_perm_step1_title">Let Datewise see where you are</string>
+    <string name="place_perm_step1_body">This lets us know when you arrive. Your location stays on your phone.</string>
+    <string name="place_perm_step2_title">One more step</string>
+    <string name="place_perm_step2_body">To remind you when you are out and the app is closed, choose Allow all the time on the next screen.</string>
+    <string name="place_perm_still_needed">We still need this to work. Try again.</string>
+    <string name="place_paused_banner">Place reminders are paused because location is off.</string>
+    <string name="place_fix_button">Turn on</string>
+    <string name="place_notif_arrive">You are near %1$s</string>
+    <string name="place_notif_leave">You left %1$s</string>
+    <string name="place_notif_remind_later">Remind me later</string>
+    <string name="place_notif_see_flyer">See the flyer</string>
+    <string name="place_later_30m">In 30 minutes</string>
+    <string name="place_later_1h">In 1 hour</string>
+    <string name="place_later_next_pass">When I next pass here</string>
+    <string name="place_limit_reached">You have reached the limit of 90 place reminders. Finish or remove one to add another.</string>
+    <string name="place_no_google_services">Place reminders need Google services on this phone. Everything else in Datewise still works.</string>
+    <string name="place_map_failed">The map could not load. Check your internet, or choose from My places.</string>
+    <string name="place_google_maps_failed">We could not read that place. Search for it or drop a pin instead.</string>
+    <string name="place_check_ready">Everything is ready</string>
+    <string name="place_try_it_now">Try it now</string>
+    <string name="place_try_it_help">A test place is set where you are. Walk about 300 metres away, then come back.</string>
+    <string name="place_delete_confirm">Delete this place reminder?</string>
+    <string name="event_remind_near_place">Remind me near this place</string>
+    <string name="channel_place_reminders">Place reminders</string>
+    <string name="settings_place_reminders">Place reminders</string>
+    <string name="settings_place_default_distance">Default distance</string>
+    <string name="settings_place_repeat_cooldown">Time between repeats</string>
+    <string name="settings_place_quiet_hours">Quiet hours</string>
+    <string name="settings_place_check">Check place reminders</string>
+
+    <!-- Content Descriptions -->
+    <string name="cd_app_mark">Datewise diary icon</string>
+    <string name="cd_privacy_shield">Privacy note icon</string>
+    <string name="cd_phone_calendar">Phone calendar</string>
+    <string name="cd_place_pin">Place pin</string>
+    <string name="cd_my_location">Centre on my location</string>
+    <string name="cd_toggle_map_list">Switch between list and map</string>
+    <string name="cd_save_my_place">Save to My places</string>
+    <string name="cd_back">Go back</string>
+    <string name="cd_search">Search events</string>
+    <string name="cd_check_free_day">Check if a day is free</string>
+    <string name="cd_add_event">Add a new event</string>
+    <string name="cd_flyer_image">Event flyer image</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_edit_event">Edit event</string>
+    <string name="cd_share_event">Share event</string>
+    <string name="cd_delete_event">Delete event</string>
+    <string name="cd_prev_month">Previous month</string>
+    <string name="cd_next_month">Next month</string>
+</resources>

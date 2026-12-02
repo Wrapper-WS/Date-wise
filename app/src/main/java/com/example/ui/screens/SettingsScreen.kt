@@ -1,0 +1,893 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.app.TimePickerDialog
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
+import com.example.data.local.EventEntity
+import com.example.data.prefs.UserPreferences
+import com.example.domain.ScheduleExporter
+import com.example.places.PlaceRuleEvaluator
+import com.example.reminders.DeviceCalendarOption
+import com.example.reminders.PhoneCalendarBridge
+import com.example.reminders.ReminderScheduler
+import com.example.ui.components.DatewiseCard
+import com.example.ui.theme.DatewiseDimens
+import com.example.ui.theme.DatewiseThemeTokens
+import com.example.ui.theme.ThemeMode
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    preferences: UserPreferences,
+    events: List<EventEntity>,
+    reminderScheduler: ReminderScheduler,
+    phoneCalendarBridge: PhoneCalendarBridge,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetDefaultReminders: (Boolean, Boolean, Boolean, Boolean) -> Unit,
+    onSetMorningSummary: (Boolean) -> Unit,
+    onSetSundayLookAhead: (Boolean) -> Unit,
+    onSetTightGapMinutes: (Int) -> Unit,
+    onTestReminder: () -> Unit,
+    onSetCheckPhoneCalendar: (Boolean) -> Unit,
+    onSetAddPhoneCalendar: (Boolean) -> Unit,
+    writableCalendars: List<DeviceCalendarOption>,
+    onSelectPhoneCalendar: (Long, String) -> Unit,
+    placeRemindersSupported: Boolean = true,
+    onSetPlaceRemindersEnabled: (Boolean) -> Unit = {},
+    onSetPlaceDefaultRadius: (Int) -> Unit = {},
+    onSetPlaceCooldownHours: (Int) -> Unit = {},
+    onSetPlaceQuietHours: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
+    onOpenCheckPlaceReminders: () -> Unit = {},
+    onClearAllData: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val semantic = DatewiseThemeTokens.semantic
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var showCalendarPicker by remember { mutableStateOf(false) }
+    var exactAlarmsAllowed by remember { mutableStateOf(reminderScheduler.canScheduleExactAlarms()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                exactAlarmsAllowed = reminderScheduler.canScheduleExactAlarms()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val readCalendarLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onSetCheckPhoneCalendar(granted)
+    }
+
+    val writeCalendarLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val granted = results[Manifest.permission.WRITE_CALENDAR] == true
+        onSetAddPhoneCalendar(granted)
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = DatewiseDimens.ScreenMargin,
+            end = DatewiseDimens.ScreenMargin,
+            top = 12.dp,
+            bottom = 28.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item(key = "settings_title") {
+            Text(
+                text = stringResource(R.string.nav_settings),
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+
+        // 1. Theme selector
+        item(key = "theme_card") {
+            DatewiseCard {
+                Text(
+                    text = stringResource(R.string.settings_theme_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val modes = listOf(
+                        ThemeMode.SYSTEM to stringResource(R.string.theme_system),
+                        ThemeMode.NIGHT to stringResource(R.string.theme_night),
+                        ThemeMode.DAY to stringResource(R.string.theme_day),
+                    )
+                    modes.forEach { (mode, label) ->
+                        FilterChip(
+                            selected = preferences.themeMode == mode,
+                            onClick = { onSetThemeMode(mode) },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("theme_chip_${mode.name.lowercase()}"),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Default reminders
+        item(key = "default_reminders_card") {
+            DatewiseCard {
+                Text(
+                    text = "Default reminders",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = preferences.defaultReminderDayBefore,
+                        onClick = {
+                            onSetDefaultReminders(
+                                !preferences.defaultReminderDayBefore,
+                                preferences.defaultReminderTwoHours,
+                                preferences.defaultReminderThirtyMins,
+                                preferences.defaultReminderMorningOf,
+                            )
+                        },
+                        label = { Text(stringResource(R.string.reminder_day_before), style = MaterialTheme.typography.labelMedium) },
+                    )
+                    FilterChip(
+                        selected = preferences.defaultReminderTwoHours,
+                        onClick = {
+                            onSetDefaultReminders(
+                                preferences.defaultReminderDayBefore,
+                                !preferences.defaultReminderTwoHours,
+                                preferences.defaultReminderThirtyMins,
+                                preferences.defaultReminderMorningOf,
+                            )
+                        },
+                        label = { Text(stringResource(R.string.reminder_two_hours), style = MaterialTheme.typography.labelMedium) },
+                    )
+                    FilterChip(
+                        selected = preferences.defaultReminderThirtyMins,
+                        onClick = {
+                            onSetDefaultReminders(
+                                preferences.defaultReminderDayBefore,
+                                preferences.defaultReminderTwoHours,
+                                !preferences.defaultReminderThirtyMins,
+                                preferences.defaultReminderMorningOf,
+                            )
+                        },
+                        label = { Text(stringResource(R.string.reminder_thirty_mins), style = MaterialTheme.typography.labelMedium) },
+                    )
+                    FilterChip(
+                        selected = preferences.defaultReminderMorningOf,
+                        onClick = {
+                            onSetDefaultReminders(
+                                preferences.defaultReminderDayBefore,
+                                preferences.defaultReminderTwoHours,
+                                preferences.defaultReminderThirtyMins,
+                                !preferences.defaultReminderMorningOf,
+                            )
+                        },
+                        label = { Text(stringResource(R.string.reminder_morning_of), style = MaterialTheme.typography.labelMedium) },
+                    )
+                }
+            }
+        }
+
+        // 3. Summaries
+        item(key = "summaries_card") {
+            DatewiseCard {
+                Text(
+                    text = "Quiet summaries",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                SettingsToggleRow(
+                    title = "Morning summary",
+                    subtitle = "Every day at 7:00 am",
+                    checked = preferences.morningSummaryEnabled,
+                    onCheckedChange = onSetMorningSummary,
+                    tag = "settings_morning_summary_switch",
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                SettingsToggleRow(
+                    title = "Sunday look-ahead",
+                    subtitle = "Every Sunday at 7:00 pm",
+                    checked = preferences.sundayLookAheadEnabled,
+                    onCheckedChange = onSetSundayLookAhead,
+                    tag = "settings_sunday_lookahead_switch",
+                )
+            }
+        }
+
+        // 4. Tight Gap setting
+        item(key = "gap_card") {
+            DatewiseCard {
+                Text(
+                    text = "Tight schedule warning gap",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Warn when two events are closer than this",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.softText,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(30, 60, 90, 120).forEach { mins ->
+                        FilterChip(
+                            selected = preferences.tightGapMinutes == mins,
+                            onClick = { onSetTightGapMinutes(mins) },
+                            label = { Text("${mins}m", style = MaterialTheme.typography.labelMedium) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("gap_chip_$mins"),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Battery help & Check my reminders test
+        item(key = "reliability_card") {
+            DatewiseCard {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.BatteryChargingFull,
+                        contentDescription = null,
+                        tint = semantic.headsUp,
+                    )
+                    Text(
+                        text = "Keep reminders on time",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.awake_help),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.softText,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.setup_phone_tip),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.softText,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                if (!exactAlarmsAllowed) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(reminderScheduler.buildExactAlarmSettingsIntent())
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_exact_alarms_button"),
+                        shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                        border = BorderStroke(1.dp, semantic.headsUp.copy(alpha = 0.6f)),
+                    ) {
+                        Text("Allow exact reminders", style = MaterialTheme.typography.labelLarge)
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(reminderScheduler.buildBatterySettingsIntent())
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_battery_help_button"),
+                    shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                    border = BorderStroke(1.dp, semantic.cardBorder),
+                ) {
+                    Text("Open battery settings", style = MaterialTheme.typography.labelLarge)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onTestReminder,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_test_reminder_button"),
+                    shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsActive,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.check_my_reminders),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+
+        // 6. Phone calendar two-way toggles
+        item(key = "phone_calendar_card") {
+            DatewiseCard {
+                Text(
+                    text = "Phone calendar",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_phone_cal_clash),
+                    subtitle = "Include events already in your phone calendar when checking clashes",
+                    checked = preferences.checkPhoneCalendarForClashes,
+                    onCheckedChange = { wantOn ->
+                        if (wantOn && !phoneCalendarBridge.hasReadPermission()) {
+                            readCalendarLauncher.launch(Manifest.permission.READ_CALENDAR)
+                        } else {
+                            onSetCheckPhoneCalendar(wantOn)
+                        }
+                    },
+                    tag = "settings_phone_cal_clash_switch",
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_phone_cal_add),
+                    subtitle = "Save new Datewise events to your phone calendar as well",
+                    checked = preferences.addEventsToPhoneCalendar,
+                    onCheckedChange = { wantOn ->
+                        if (wantOn && !phoneCalendarBridge.hasWritePermission()) {
+                            writeCalendarLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_CALENDAR,
+                                    Manifest.permission.WRITE_CALENDAR,
+                                ),
+                            )
+                        } else {
+                            onSetAddPhoneCalendar(wantOn)
+                        }
+                    },
+                    tag = "settings_phone_cal_add_switch",
+                )
+                if (preferences.addEventsToPhoneCalendar) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showCalendarPicker = true }
+                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                            .testTag("settings_select_calendar_row"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CalendarToday,
+                                contentDescription = stringResource(R.string.cd_phone_calendar),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column {
+                                Text(
+                                    text = "Save to calendar",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = preferences.selectedPhoneCalendarName.ifBlank { "Primary phone calendar" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = semantic.softText,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = semantic.softText,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6b. Place reminders settings
+        item(key = "place_reminders_card") {
+            DatewiseCard {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.LocationOn,
+                        contentDescription = stringResource(R.string.cd_place_pin),
+                        tint = semantic.place,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_place_reminders),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (!placeRemindersSupported) {
+                    Text(
+                        text = stringResource(R.string.place_no_google_services),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantic.softText,
+                    )
+                } else {
+                    SettingsToggleRow(
+                        title = stringResource(R.string.settings_place_reminders),
+                        subtitle = "Ring when you arrive at or leave saved places",
+                        checked = preferences.placeRemindersEnabled,
+                        onCheckedChange = onSetPlaceRemindersEnabled,
+                        tag = "settings_place_enabled_switch",
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.settings_place_default_distance),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = semantic.softText,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(150 to "150 m", 300 to "300 m", 600 to "600 m").forEach { (meters, label) ->
+                            FilterChip(
+                                selected = preferences.placeDefaultRadiusMeters == meters,
+                                onClick = { onSetPlaceDefaultRadius(meters) },
+                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_place_radius_$meters"),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.settings_place_repeat_cooldown),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = semantic.softText,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(1 to "1 hour", 2 to "2 hours", 4 to "4 hours").forEach { (hrs, label) ->
+                            FilterChip(
+                                selected = preferences.placeCooldownHours == hrs,
+                                onClick = { onSetPlaceCooldownHours(hrs) },
+                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_place_cooldown_$hrs"),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    SettingsToggleRow(
+                        title = stringResource(R.string.settings_place_quiet_hours),
+                        subtitle = if (preferences.placeQuietHoursEnabled) {
+                            "Quiet from ${PlaceRuleEvaluator.formatHourMinute(preferences.placeQuietStartHour, 0)} to ${PlaceRuleEvaluator.formatHourMinute(preferences.placeQuietEndHour, 0)}"
+                        } else {
+                            "Stay quiet during your sleep hours"
+                        },
+                        checked = preferences.placeQuietHoursEnabled,
+                        onCheckedChange = { enabled ->
+                            onSetPlaceQuietHours(enabled, preferences.placeQuietStartHour, preferences.placeQuietEndHour)
+                        },
+                        tag = "settings_place_quiet_switch",
+                    )
+
+                    if (preferences.placeQuietHoursEnabled) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    TimePickerDialog(
+                                        context,
+                                        { _, h, _ ->
+                                            onSetPlaceQuietHours(true, h, preferences.placeQuietEndHour)
+                                        },
+                                        preferences.placeQuietStartHour,
+                                        0,
+                                        false,
+                                    ).show()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("From ${PlaceRuleEvaluator.formatHourMinute(preferences.placeQuietStartHour, 0)}")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    TimePickerDialog(
+                                        context,
+                                        { _, h, _ ->
+                                            onSetPlaceQuietHours(true, preferences.placeQuietStartHour, h)
+                                        },
+                                        preferences.placeQuietEndHour,
+                                        0,
+                                        false,
+                                    ).show()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("To ${PlaceRuleEvaluator.formatHourMinute(preferences.placeQuietEndHour, 0)}")
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = onOpenCheckPlaceReminders,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_check_place_reminders"),
+                        shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                        border = BorderStroke(1.dp, semantic.place.copy(alpha = 0.55f)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.LocationOn,
+                            contentDescription = null,
+                            tint = semantic.place,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text(
+                            text = stringResource(R.string.settings_place_check),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 7. Share my schedule & Privacy & Clear all data & About
+        item(key = "export_privacy_card") {
+            DatewiseCard {
+                OutlinedButton(
+                    onClick = {
+                        val exported = ScheduleExporter.formatUpcomingSchedule(events)
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, exported)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share my schedule"))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_share_schedule_button"),
+                    shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                    border = BorderStroke(1.dp, semantic.cardBorder),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.settings_share_schedule),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = stringResource(R.string.cd_privacy_shield),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.privacy_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantic.softText,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                OutlinedButton(
+                    onClick = { showClearConfirm = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_clear_data_button"),
+                    shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                    border = BorderStroke(1.dp, semantic.clash.copy(alpha = 0.5f)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        tint = semantic.clash,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = "Clear all my data",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = semantic.clash,
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.settings_clear_data),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.softText,
+                )
+            }
+        }
+
+        item(key = "about_card") {
+            DatewiseCard {
+                Text(
+                    text = "About Datewise",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Datewise keeps your schedule privately on this phone with no accounts, no ads, and no tracking.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.softText,
+                )
+            }
+        }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = {
+                Text(
+                    text = "Clear all my data?",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.settings_clear_confirm),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearConfirm = false
+                        onClearAllData()
+                    },
+                    modifier = Modifier.testTag("clear_data_confirm_button"),
+                ) {
+                    Text("Clear", color = semantic.clash)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+    if (showCalendarPicker) {
+        AlertDialog(
+            onDismissRequest = { showCalendarPicker = false },
+            title = {
+                Text(
+                    text = "Choose phone calendar",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                if (writableCalendars.isEmpty()) {
+                    Text(
+                        text = "No writable phone calendars found.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = semantic.softText,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        writableCalendars.forEach { cal ->
+                            val isSelected = preferences.selectedPhoneCalendarId == cal.id ||
+                                (preferences.selectedPhoneCalendarId == null && cal.isPrimary)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onSelectPhoneCalendar(cal.id, cal.displayName)
+                                        showCalendarPicker = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                                    .testTag("calendar_option_${cal.id}"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = cal.displayName,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    if (cal.accountName.isNotBlank() && cal.accountName != cal.displayName) {
+                                        Text(
+                                            text = cal.accountName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = semantic.softText,
+                                        )
+                                    }
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCalendarPicker = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    tag: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = DatewiseThemeTokens.semantic.softText,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(tag),
+        )
+    }
+}

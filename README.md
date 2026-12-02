@@ -1,11 +1,25 @@
-<div align="center">
+# Datewise
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Never miss an event. Add a flyer or a message and Datewise sets your reminders.
 
-  <h1>Built with AI Studio</h2>
+## Download the app
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+[Download the latest version of Datewise](https://github.com/OWNER/REPO/releases/latest)
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Install in 3 steps
 
-</div>
+1. Download **Datewise.apk** from the latest release.
+2. Open it and allow installs from this source if asked.
+3. Tap **Install**.
+
+## What it does
+
+- Reads event flyers and pasted messages
+- Warns you about clashes
+- Shows free and busy days
+- Reminds you on time
+- Keeps your schedule on your phone
+
+---
+
+Built by Wrapper Web Studio. Prepared by Eric Ibeh.

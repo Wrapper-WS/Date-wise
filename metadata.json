@@ -1,0 +1,6 @@
+{
+  "name": "Datewise",
+  "description": "Offline-first Android reminder and schedule diary that reads event flyers and pasted messages, warns about clashes, and keeps every event locally on your phone.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
