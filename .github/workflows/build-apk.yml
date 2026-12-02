@@ -49,10 +49,11 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
 
-      - name: Ensure signing key exists
+      - name: Ensure persistent signing key exists
         run: |
           cd "$PROJECT_DIR"
           if [ ! -f "debug.keystore" ]; then
+            echo "No debug.keystore found in repository. Generating one once and saving it for all future builds..."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -62,6 +63,14 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Datewise,O=Wrapper Web Studio,C=NG"
+
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add -f debug.keystore
+            git commit -m "Add persistent signing keystore [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          else
+            echo "Using existing debug.keystore from repository."
           fi
 
       - name: Build Datewise APK
@@ -76,14 +85,37 @@ jobs:
             gradle assembleDebug --no-daemon
           fi
 
-      - name: Prepare Datewise.apk
+      - name: Select, verify, and log signed APK details
         run: |
-          BUILT_APK=$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name "*.apk" | head -n 1)
+          APK_DIR="$PROJECT_DIR/app/build/outputs/apk/debug"
+          BUILT_APK=$(find "$APK_DIR" -maxdepth 2 -type f -name "*debug.apk" ! -name "*androidTest*" ! -name "*unsigned*" | head -n 1)
           if [ -z "$BUILT_APK" ] || [ ! -f "$BUILT_APK" ]; then
-            echo "Built APK not found."
+            echo "ERROR: Could not find a signed *debug.apk in $APK_DIR (ignoring androidTest and unsigned files)."
+            ls -la "$APK_DIR" || true
             exit 1
           fi
           cp "$BUILT_APK" "$GITHUB_WORKSPACE/Datewise.apk"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name "apksigner" 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "ERROR: apksigner tool was not found under ANDROID_HOME ($ANDROID_HOME/build-tools)."
+            exit 1
+          fi
+
+          if ! "$APKSIGNER" verify --verbose --print-certs "$GITHUB_WORKSPACE/Datewise.apk"; then
+            echo "ERROR: Datewise.apk is not properly signed (apksigner verify failed). Stopping release."
+            exit 1
+          fi
+
+          APP_ID=$(grep -E 'applicationId\s*=' "$PROJECT_DIR/app/build.gradle.kts" | head -n 1 | sed -E 's/.*applicationId\s*=\s*"([^"]+)".*/\1/')
+          VERSION_CODE="${GITHUB_RUN_NUMBER:-1}"
+          CERT_SHA256=$("$APKSIGNER" verify --print-certs "$GITHUB_WORKSPACE/Datewise.apk" | grep -i "certificate SHA-256 digest" | head -n 1 | awk -F': ' '{print $2}')
+
+          echo "========================================"
+          echo "applicationId: ${APP_ID}"
+          echo "versionCode: ${VERSION_CODE}"
+          echo "Signing certificate SHA-256: ${CERT_SHA256}"
+          echo "========================================"
 
       - name: Generate release notes
         run: |
@@ -96,7 +128,7 @@ jobs:
           APK_BYTES=$(stat -c%s "$GITHUB_WORKSPACE/Datewise.apk")
           APK_SIZE=$(awk -v b="$APK_BYTES" 'BEGIN { printf "%.1f MB", b / 1048576 }')
 
-          CHANGES=$(git log -n 10 --no-merges --pretty=format:"- %s" 2>/dev/null | sed 's/[Dd][Ee][Bb][Uu][Gg]/test/g' || true)
+          CHANGES=$(git log -n 10 --no-merges --invert-grep --grep="\[skip ci\]" --pretty=format:"- %s" 2>/dev/null | sed 's/[Dd][Ee][Bb][Uu][Gg]/test/g' || true)
           if [ -z "$CHANGES" ]; then
             CHANGES="- Small improvements and fixes."
           fi
@@ -129,9 +161,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          TARGET_COMMIT=$(git rev-parse HEAD)
           gh release delete latest --yes --cleanup-tag || true
           git push origin :refs/tags/latest 2>/dev/null || true
           gh release create latest "$GITHUB_WORKSPACE/Datewise.apk" \
             --title "$RELEASE_TITLE" \
             --notes-file "$GITHUB_WORKSPACE/release-notes.md" \
-            --target "$GITHUB_SHA"
+            --target "$TARGET_COMMIT"
