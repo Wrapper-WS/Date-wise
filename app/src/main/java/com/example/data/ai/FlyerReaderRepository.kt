@@ -3,6 +3,8 @@ package com.example.data.ai
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
+import com.example.data.prefs.SecureKeyMasker
+import com.example.data.prefs.SecureKeyStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -12,6 +14,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
@@ -30,10 +36,14 @@ object DatewiseAiConfig {
     fun generateContentUrl(modelName: String = MODEL_NAME): String =
         "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
 
-    fun resolvedApiKey(): String {
-        val raw = BuildConfig.GEMINI_API_KEY.trim()
-        return if (raw.isBlank() || raw == PLACEHOLDER_KEY) "" else raw
-    }
+    /**
+     * Resolves the active key in strict priority order:
+     * 1. Encrypted key saved on this phone
+     * 2. Build variable GEMINI_API_KEY (if present and not placeholder)
+     * 3. Empty string (none)
+     */
+    fun resolvedApiKey(savedPhoneKey: String = ""): String =
+        SecureKeyMasker.resolveEffectiveKey(savedPhoneKey, BuildConfig.GEMINI_API_KEY)
 }
 
 data class ExtractedEventDraft(
@@ -196,18 +206,28 @@ sealed interface ExtractionResult {
     data class Error(val message: String) : ExtractionResult
 }
 
+sealed interface KeyCheckResult {
+    data object Valid : KeyCheckResult
+    data object Invalid : KeyCheckResult
+    data object Offline : KeyCheckResult
+}
+
 interface FlyerReaderRepository {
+    fun hasEffectiveKey(): Boolean
     suspend fun readFlyer(flyerPath: String): ExtractionResult
     suspend fun readMessage(messageText: String): ExtractionResult
+    suspend fun testApiKey(apiKey: String): KeyCheckResult
 }
 
 /**
- * Direct HTTPS Gemini API reader using BuildConfig.GEMINI_API_KEY in the x-goog-api-key header.
+ * Direct HTTPS Gemini API reader sending the active key in the x-goog-api-key header.
+ * Priority: saved key on this phone -> BuildConfig.GEMINI_API_KEY -> none.
  * Requests structured JSON output (temperature 0.1, strict responseSchema) with Africa/Lagos
  * timezone and Nigerian day-first date rules. No Firebase dependencies.
  */
 class GeminiApiFlyerReaderRepository(
     private val imageStore: FlyerImageStore,
+    private val keyStore: SecureKeyStore,
 ) : FlyerReaderRepository {
 
     private val client: OkHttpClient by lazy {
@@ -219,8 +239,11 @@ class GeminiApiFlyerReaderRepository(
             .build()
     }
 
+    override fun hasEffectiveKey(): Boolean =
+        DatewiseAiConfig.resolvedApiKey(keyStore.getSavedKey()).isNotEmpty()
+
     override suspend fun readFlyer(flyerPath: String): ExtractionResult {
-        val apiKey = DatewiseAiConfig.resolvedApiKey()
+        val apiKey = DatewiseAiConfig.resolvedApiKey(keyStore.getSavedKey())
         if (apiKey.isEmpty()) return ExtractionResult.NotConfigured
 
         val jpegBytes = imageStore.prepareResizedJpeg(
@@ -258,7 +281,7 @@ class GeminiApiFlyerReaderRepository(
         val cleaned = messageText.trim()
         if (cleaned.isEmpty()) return ExtractionResult.NothingFound
 
-        val apiKey = DatewiseAiConfig.resolvedApiKey()
+        val apiKey = DatewiseAiConfig.resolvedApiKey(keyStore.getSavedKey())
         if (apiKey.isEmpty()) return ExtractionResult.NotConfigured
 
         val parts = JSONArray().apply {
@@ -276,6 +299,62 @@ class GeminiApiFlyerReaderRepository(
             flyerPath = null,
             sourceMessage = cleaned,
         )
+    }
+
+    override suspend fun testApiKey(apiKey: String): KeyCheckResult {
+        val cleaned = apiKey.trim()
+        if (cleaned.isEmpty()) return KeyCheckResult.Invalid
+
+        return withContext(Dispatchers.IO) {
+            try {
+                withTimeout(15_000L) {
+                    val bodyJson = JSONObject().apply {
+                        put(
+                            "contents",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("role", "user")
+                                    .put(
+                                        "parts",
+                                        JSONArray().put(JSONObject().put("text", "Reply with OK")),
+                                    ),
+                            ),
+                        )
+                        put(
+                            "generationConfig",
+                            JSONObject()
+                                .put("temperature", 0.0)
+                                .put("maxOutputTokens", 4),
+                        )
+                    }
+
+                    val request = Request.Builder()
+                        .url(DatewiseAiConfig.generateContentUrl())
+                        .header("x-goog-api-key", cleaned)
+                        .header("Content-Type", "application/json")
+                        .post(bodyJson.toString().toRequestBody(JSON_MEDIA_TYPE))
+                        .build()
+
+                    client.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            KeyCheckResult.Valid
+                        } else {
+                            KeyCheckResult.Invalid
+                        }
+                    }
+                }
+            } catch (_: UnknownHostException) {
+                KeyCheckResult.Offline
+            } catch (_: ConnectException) {
+                KeyCheckResult.Offline
+            } catch (_: NoRouteToHostException) {
+                KeyCheckResult.Offline
+            } catch (_: IOException) {
+                KeyCheckResult.Offline
+            } catch (_: Exception) {
+                KeyCheckResult.Invalid
+            }
+        }
     }
 
     private suspend fun executeGeminiRequest(

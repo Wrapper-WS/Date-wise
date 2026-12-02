@@ -168,5 +168,84 @@ class ClashDetectorTest {
         assertFalse(day.isFree)
         assertEquals(1, day.externalEvents.size)
         assertEquals("Dentist Appointment", day.externalEvents.first().title)
+        assertEquals(1, day.totalEventCount)
+        assertEquals("Today: 1 event", day.headerStatusLine)
+    }
+
+    @Test
+    fun headerStatusLine_matchesDayAvailabilityForFreeAndCombinedEvents() {
+        val today = LocalDate.of(2026, 12, 4)
+
+        val freeDay = ClashDetector.evaluateDay(today, emptyList(), emptyList())
+        assertTrue(freeDay.isFree)
+        assertEquals("Today: free", freeDay.headerStatusLine)
+
+        val externalOnly = ClashDetector.evaluateDay(
+            date = today,
+            allEvents = emptyList(),
+            externalSlots = listOf(
+                ExternalBusySlot(
+                    title = "Quick call",
+                    startDate = today,
+                    startTime = LocalTime.of(18, 0),
+                    endTime = LocalTime.of(18, 15),
+                    allDay = false,
+                ),
+            ),
+        )
+        assertFalse(externalOnly.isFree)
+        assertEquals("Busy from 6:00 pm to 6:15 pm.", externalOnly.summaryText)
+        assertEquals("Today: 1 event", externalOnly.headerStatusLine)
+
+        val combined = ClashDetector.evaluateDay(
+            date = today,
+            allEvents = listOf(
+                event(1L, "Workshop", date = friday, start = "10:00", end = "11:00"),
+                event(2L, "Skipped", date = friday, start = "12:00", status = EventStatus.NOT_GOING),
+            ),
+            externalSlots = listOf(
+                ExternalBusySlot(
+                    title = "Quick call",
+                    startDate = today,
+                    startTime = LocalTime.of(18, 0),
+                    endTime = LocalTime.of(18, 15),
+                    allDay = false,
+                ),
+            ),
+        )
+        assertFalse(combined.isFree)
+        assertEquals(2, combined.totalEventCount)
+        assertEquals("Today: 2 events", combined.headerStatusLine)
+    }
+
+    @Test
+    fun hasEventsTodayOrFuture_respectsPastTodayAndFutureEvents() {
+        val today = LocalDate.of(2026, 12, 4)
+
+        // Nothing at all -> false
+        assertFalse(ClashDetector.hasEventsTodayOrFuture(today, emptyList(), emptyList()))
+
+        // Past-only local & external events -> false
+        val pastLocal = listOf(event(1L, "Old Event", date = "2026-12-01"))
+        val pastExternal = listOf(
+            ExternalBusySlot("Old Cal", LocalDate.of(2026, 12, 3), LocalTime.of(9, 0), LocalTime.of(10, 0), false),
+        )
+        assertFalse(ClashDetector.hasEventsTodayOrFuture(today, pastLocal, pastExternal))
+
+        // Phone calendar event today -> true (do not show empty message)
+        val todayExternal = listOf(
+            ExternalBusySlot("Evening Call", today, LocalTime.of(18, 0), LocalTime.of(18, 15), false),
+        )
+        assertTrue(ClashDetector.hasEventsTodayOrFuture(today, emptyList(), todayExternal))
+
+        // Future local event -> true
+        val futureLocal = listOf(event(2L, "Next Week", date = "2026-12-10"))
+        assertTrue(ClashDetector.hasEventsTodayOrFuture(today, futureLocal, emptyList()))
+
+        // Multi-day event starting yesterday and ending today -> true
+        val spanning = listOf(
+            EventEntity(id = 3L, title = "Conference", startDate = "2026-12-03", endDate = "2026-12-04"),
+        )
+        assertTrue(ClashDetector.hasEventsTodayOrFuture(today, spanning, emptyList()))
     }
 }

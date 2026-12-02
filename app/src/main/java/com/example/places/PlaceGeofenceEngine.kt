@@ -263,6 +263,29 @@ class PlaceGeofenceEngine(private val context: Context) {
         return last?.let { it.latitude to it.longitude }
     }
 
+    @SuppressLint("MissingPermission")
+    suspend fun getLastKnownLocation(): Pair<Double, Double>? {
+        if (!hasForegroundLocationPermission()) return null
+        if (isPlayServicesAvailable()) {
+            val fused = suspendCancellableCoroutine<Location?> { cont ->
+                runCatching {
+                    fusedLocationClient.lastLocation
+                        .addOnSuccessListener { loc -> if (cont.isActive) cont.resume(loc) }
+                        .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                }.onFailure {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+            if (fused != null) return fused.latitude to fused.longitude
+        }
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        val best = providers.mapNotNull { provider ->
+            runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
+        }.maxByOrNull { it.time }
+        return best?.let { it.latitude to it.longitude }
+    }
+
     fun postPlaceNotification(reminder: PlaceReminderEntity) {
         ensurePlaceNotificationChannel()
         val notifId = PlaceReminderConstants.notificationIdFor(reminder.id)

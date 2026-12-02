@@ -245,6 +245,8 @@ private fun DatewiseMainApp(
     val navigateToPlaceEditorTrigger by viewModel.navigateToPlaceEditorTrigger.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val readingState by viewModel.readingState.collectAsStateWithLifecycle()
+    val maskedSavedReadingKey by viewModel.maskedSavedReadingKey.collectAsStateWithLifecycle()
+    val keyCheckState by viewModel.keyCheckState.collectAsStateWithLifecycle()
     val checkSession by viewModel.checkSession.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val externalSlots by viewModel.externalBusySlots.collectAsStateWithLifecycle()
@@ -272,6 +274,7 @@ private fun DatewiseMainApp(
 
     var showAddSheet by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var focusFlyerReadingTrigger by remember { mutableStateOf(0) }
 
     // Zero-permission Android Photo Picker
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -451,6 +454,7 @@ private fun DatewiseMainApp(
                         reminders = placeReminders,
                         showLocationPausedBanner = showLocationPausedBanner,
                         isDarkTheme = isDark,
+                        onGetLastKnownLocation = { viewModel.placeEngine.getLastKnownLocation() },
                         onRequestCurrentLocation = { viewModel.placeEngine.getCurrentLocation() },
                         onReminderClick = { id -> navController.navigate(Routes.placeDetail(id)) },
                         onAddPlaceReminder = { viewModel.startNewPlaceReminder() },
@@ -480,6 +484,12 @@ private fun DatewiseMainApp(
                         onSetPlaceCooldownHours = viewModel::setPlaceCooldownHours,
                         onSetPlaceQuietHours = viewModel::setPlaceQuietHours,
                         onOpenCheckPlaceReminders = { navController.navigate(Routes.CHECK_PLACE_REMINDERS) },
+                        maskedSavedReadingKey = maskedSavedReadingKey,
+                        keyCheckState = keyCheckState,
+                        focusFlyerReadingTrigger = focusFlyerReadingTrigger,
+                        onSaveReadingKey = viewModel::saveReadingKey,
+                        onCheckReadingKey = viewModel::checkReadingKey,
+                        onRemoveReadingKey = viewModel::removeReadingKey,
                         onClearAllData = viewModel::clearAllData,
                     )
                 }
@@ -672,6 +682,14 @@ private fun DatewiseMainApp(
                 viewModel.readFlyerFromPath(flyerPath)
             } else if (!messageText.isNullOrBlank()) {
                 viewModel.readMessageText(messageText)
+            }
+        },
+        onSetItUp = {
+            focusFlyerReadingTrigger += 1
+            navController.navigate(Routes.SETTINGS) {
+                popUpTo(Routes.HOME) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
             }
         },
         onTypeYourself = { viewModel.startManualEntry() },

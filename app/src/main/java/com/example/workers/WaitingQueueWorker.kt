@@ -17,6 +17,7 @@ import com.example.data.local.DatewiseDatabase
 import com.example.data.local.LocalScheduleRepository
 import com.example.data.local.WaitingKind
 import com.example.data.local.WaitingStatus
+import com.example.data.prefs.SecureKeyStore
 import com.example.reminders.ReminderScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -38,7 +39,8 @@ class WaitingQueueWorker(
         if (pending.isEmpty()) return Result.success()
 
         val imageStore = FlyerImageStore(applicationContext)
-        val flyerReader = GeminiApiFlyerReaderRepository(imageStore)
+        val keyStore = SecureKeyStore(applicationContext)
+        val flyerReader = GeminiApiFlyerReaderRepository(imageStore, keyStore)
 
         var newlyReady = 0
         var hadTransientFailure = false

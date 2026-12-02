@@ -118,6 +118,21 @@
     <string name="all_day">All day</string>
     <string name="from_phone_calendar">From phone calendar</string>
 
+    <!-- Flyer Reading Key Setup -->
+    <string name="action_set_it_up">Set it up</string>
+    <string name="settings_flyer_reading_title">Flyer reading</string>
+    <string name="settings_your_reading_key">Your reading key</string>
+    <string name="settings_key_placeholder">Paste your key here</string>
+    <string name="settings_key_saved_masked">Saved on this phone: %1$s</string>
+    <string name="settings_check_my_key">Check my key</string>
+    <string name="settings_remove_my_key">Remove my key</string>
+    <string name="settings_flyer_key_help">Paste the key you got from Google AI Studio. It stays on this phone and is never shared.</string>
+    <string name="settings_key_works">Your key works. Flyer reading is ready.</string>
+    <string name="settings_key_failed">That key did not work. Check it and try again.</string>
+    <string name="settings_key_offline">No internet right now. Try again when you are online.</string>
+    <string name="settings_key_removed">Your reading key has been removed from this phone.</string>
+    <string name="cd_reading_key">Reading key</string>
+
     <!-- Place Reminders (Approved Wording) -->
     <string name="nav_places">Places</string>
     <string name="place_badge_label">Place</string>
@@ -157,6 +172,10 @@
     <string name="place_limit_reached">You have reached the limit of 90 place reminders. Finish or remove one to add another.</string>
     <string name="place_no_google_services">Place reminders need Google services on this phone. Everything else in Datewise still works.</string>
     <string name="place_map_failed">The map could not load. Check your internet, or choose from My places.</string>
+    <string name="place_map_offline_short">The map could not load. Check your internet.</string>
+    <string name="place_pick_a_place">Pick a place</string>
+    <string name="cd_open_sheet">Open place reminder card</string>
+    <string name="cd_minimise_sheet">Minimise place reminder card</string>
     <string name="place_google_maps_failed">We could not read that place. Search for it or drop a pin instead.</string>
     <string name="place_check_ready">Everything is ready</string>
     <string name="place_try_it_now">Try it now</string>

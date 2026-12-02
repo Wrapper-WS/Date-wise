@@ -38,7 +38,20 @@ data class DayAvailability(
     val activeEvents: List<EventEntity>,
     val externalEvents: List<ExternalBusySlot> = emptyList(),
     val summaryText: String,
-)
+) {
+    /** Total non-dismissed Datewise events plus phone calendar events on this day. */
+    val totalEventCount: Int
+        get() = activeEvents.count { it.eventStatus != EventStatus.NOT_GOING } + externalEvents.size
+
+    /** Header status line derived from the exact same availability data as [summaryText]. */
+    val headerStatusLine: String
+        get() = when {
+            isFree && totalEventCount == 0 -> "Today: free"
+            totalEventCount == 1 -> "Today: 1 event"
+            totalEventCount > 1 -> "Today: $totalEventCount events"
+            else -> "Today: busy"
+        }
+}
 
 private data class DaySlot(
     val title: String,
@@ -266,6 +279,28 @@ object ClashDetector {
             externalEvents = matchingExternal,
             summaryText = summary,
         )
+    }
+
+    /**
+     * Returns true if there is at least one event today or in the future
+     * (either in Datewise or in synced phone calendar slots).
+     */
+    fun hasEventsTodayOrFuture(
+        today: LocalDate,
+        allEvents: List<EventEntity>,
+        externalSlots: List<ExternalBusySlot> = emptyList(),
+    ): Boolean {
+        val hasLocalTodayOrFuture = allEvents.any { ev ->
+            val start = DateTimeFormatting.parseLocalDate(ev.startDate)
+            if (start == null) {
+                true
+            } else {
+                val end = DateTimeFormatting.parseLocalDate(ev.endDate)?.takeIf { !it.isBefore(start) } ?: start
+                !end.isBefore(today)
+            }
+        }
+        if (hasLocalTodayOrFuture) return true
+        return externalSlots.any { !it.startDate.isBefore(today) }
     }
 
     /**

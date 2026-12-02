@@ -9,11 +9,13 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.data.ai.DatewiseAiConfig
 import com.example.data.ai.ExtractedEventDraft
 import com.example.data.ai.ExtractionResult
 import com.example.data.ai.FlyerImageStore
 import com.example.data.ai.FlyerReaderRepository
 import com.example.data.ai.GeminiApiFlyerReaderRepository
+import com.example.data.ai.KeyCheckResult
 import com.example.data.local.DatewiseDatabase
 import com.example.data.local.EventEntity
 import com.example.data.local.EventSourceType
@@ -28,6 +30,7 @@ import com.example.data.local.WaitingItemEntity
 import com.example.data.local.WaitingKind
 import com.example.data.local.WaitingStatus
 import com.example.data.prefs.PreferencesRepository
+import com.example.data.prefs.SecureKeyStore
 import com.example.data.prefs.UserPreferences
 import com.example.domain.DateTimeFormatting
 import com.example.domain.ExternalBusySlot
@@ -61,7 +64,16 @@ sealed interface ReadingUiState {
         val message: String,
         val retryFlyerPath: String? = null,
         val retryMessageText: String? = null,
+        val isKeyMissing: Boolean = false,
     ) : ReadingUiState
+}
+
+sealed interface KeyCheckUiState {
+    data object Idle : KeyCheckUiState
+    data object Checking : KeyCheckUiState
+    data object Success : KeyCheckUiState
+    data object Failed : KeyCheckUiState
+    data object Offline : KeyCheckUiState
 }
 
 data class CheckSession(
@@ -82,8 +94,9 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
         db.savedPlaceDao(),
     )
     private val prefsRepo = PreferencesRepository(appContext)
+    private val secureKeyStore = SecureKeyStore(appContext)
     val imageStore = FlyerImageStore(appContext)
-    private val flyerReader: FlyerReaderRepository = GeminiApiFlyerReaderRepository(imageStore)
+    private val flyerReader: FlyerReaderRepository = GeminiApiFlyerReaderRepository(imageStore, secureKeyStore)
     val reminderScheduler = ReminderScheduler(appContext)
     val phoneCalendarBridge = PhoneCalendarBridge(appContext)
     val placeEngine = PlaceGeofenceEngine(appContext)
@@ -106,6 +119,12 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
 
     private val _readingState = MutableStateFlow<ReadingUiState>(ReadingUiState.Idle)
     val readingState: StateFlow<ReadingUiState> = _readingState.asStateFlow()
+
+    private val _maskedSavedReadingKey = MutableStateFlow(secureKeyStore.getMaskedSavedKey())
+    val maskedSavedReadingKey: StateFlow<String> = _maskedSavedReadingKey.asStateFlow()
+
+    private val _keyCheckState = MutableStateFlow<KeyCheckUiState>(KeyCheckUiState.Idle)
+    val keyCheckState: StateFlow<KeyCheckUiState> = _keyCheckState.asStateFlow()
 
     private val _checkSession = MutableStateFlow<CheckSession?>(null)
     val checkSession: StateFlow<CheckSession?> = _checkSession.asStateFlow()
@@ -180,6 +199,54 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
 
     fun dismissReadingError() {
         _readingState.value = ReadingUiState.Idle
+    }
+
+    fun saveReadingKey(rawKey: String) {
+        val cleaned = rawKey.trim()
+        if (cleaned.isEmpty()) return
+        secureKeyStore.saveKey(cleaned)
+        _maskedSavedReadingKey.value = secureKeyStore.getMaskedSavedKey()
+        _keyCheckState.value = KeyCheckUiState.Idle
+        processPendingWaitingQueue()
+    }
+
+    fun checkReadingKey(inputKey: String) {
+        viewModelScope.launch {
+            val trimmedInput = inputKey.trim()
+            if (trimmedInput.isNotEmpty()) {
+                secureKeyStore.saveKey(trimmedInput)
+                _maskedSavedReadingKey.value = secureKeyStore.getMaskedSavedKey()
+            }
+
+            if (!isNetworkConnected()) {
+                _keyCheckState.value = KeyCheckUiState.Offline
+                return@launch
+            }
+
+            val keyToCheck = DatewiseAiConfig.resolvedApiKey(secureKeyStore.getSavedKey())
+            if (keyToCheck.isEmpty()) {
+                _keyCheckState.value = KeyCheckUiState.Failed
+                return@launch
+            }
+
+            _keyCheckState.value = KeyCheckUiState.Checking
+            val outcome = flyerReader.testApiKey(keyToCheck)
+            _keyCheckState.value = when (outcome) {
+                KeyCheckResult.Valid -> {
+                    processPendingWaitingQueue()
+                    KeyCheckUiState.Success
+                }
+                KeyCheckResult.Invalid -> KeyCheckUiState.Failed
+                KeyCheckResult.Offline -> KeyCheckUiState.Offline
+            }
+        }
+    }
+
+    fun removeReadingKey() {
+        secureKeyStore.clearKey()
+        _maskedSavedReadingKey.value = ""
+        _keyCheckState.value = KeyCheckUiState.Idle
+        showNotice(appContext.getString(R.string.settings_key_removed))
     }
 
     fun completeOnboarding() {
@@ -340,6 +407,16 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
 
     fun readFlyerFromPath(flyerPath: String) {
         viewModelScope.launch {
+            if (!flyerReader.hasEffectiveKey()) {
+                _readingState.value = ReadingUiState.Error(
+                    message = appContext.getString(R.string.error_not_set_up),
+                    retryFlyerPath = null,
+                    retryMessageText = null,
+                    isKeyMissing = true,
+                )
+                return@launch
+            }
+
             if (!isNetworkConnected()) {
                 scheduleRepo.enqueueWaiting(
                     WaitingItemEntity(
@@ -368,6 +445,16 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
         if (trimmed.isEmpty()) return
 
         viewModelScope.launch {
+            if (!flyerReader.hasEffectiveKey()) {
+                _readingState.value = ReadingUiState.Error(
+                    message = appContext.getString(R.string.error_not_set_up),
+                    retryFlyerPath = null,
+                    retryMessageText = null,
+                    isKeyMissing = true,
+                )
+                return@launch
+            }
+
             if (!isNetworkConnected()) {
                 scheduleRepo.enqueueWaiting(
                     WaitingItemEntity(
@@ -917,6 +1004,7 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                     message = appContext.getString(R.string.error_not_set_up),
                     retryFlyerPath = null,
                     retryMessageText = null,
+                    isKeyMissing = true,
                 )
             }
             is ExtractionResult.Error -> {

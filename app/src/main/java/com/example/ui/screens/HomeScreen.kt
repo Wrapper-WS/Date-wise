@@ -112,16 +112,10 @@ fun HomeScreen(
         }.map { it.id }.toSet()
     }
 
-    val todayActiveCount = remember(todayAvailability) {
-        todayAvailability.activeEvents.count { it.eventStatus != EventStatus.NOT_GOING }
-    }
+    val todayStatusLine = todayAvailability.headerStatusLine
 
-    val todayStatusLine = remember(todayActiveCount) {
-        when (todayActiveCount) {
-            0 -> "Today: free"
-            1 -> "Today: 1 event"
-            else -> "Today: $todayActiveCount events"
-        }
+    val hasTodayOrFutureEvents = remember(events, externalBusySlots, today) {
+        ClashDetector.hasEventsTodayOrFuture(today, events, externalBusySlots)
     }
 
     val sections = remember(events, today) {
@@ -131,9 +125,11 @@ fun HomeScreen(
 
         events.forEach { ev ->
             val d = DateTimeFormatting.parseLocalDate(ev.startDate)
+            val end = DateTimeFormatting.parseLocalDate(ev.endDate)?.takeIf { d != null && !it.isBefore(d) } ?: d
             when {
                 d == null -> upcomingByDate.getOrPut(LocalDate.MAX) { mutableListOf() }.add(ev)
-                d.isBefore(today) -> pastList.add(ev)
+                end != null && end.isBefore(today) -> pastList.add(ev)
+                d.isBefore(today) -> upcomingByDate.getOrPut(today) { mutableListOf() }.add(ev)
                 else -> upcomingByDate.getOrPut(d) { mutableListOf() }.add(ev)
             }
         }
@@ -425,8 +421,8 @@ fun HomeScreen(
             }
         }
 
-        // Empty state or Grouped Agenda
-        if (events.isEmpty()) {
+        // Empty state (only when there are no events today and none in the future)
+        if (!hasTodayOrFutureEvents) {
             item(key = "home_empty") {
                 DatewiseCard(
                     modifier = Modifier
@@ -454,24 +450,25 @@ fun HomeScreen(
                     }
                 }
             }
-        } else {
-            sections.forEach { section ->
-                item(key = "section_${section.title}") {
-                    Text(
-                        text = section.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = semantic.softText,
-                        modifier = Modifier.padding(top = 6.dp, start = 2.dp),
-                    )
-                }
-                items(section.events, key = { it.id }) { event ->
-                    EventListCard(
-                        event = event,
-                        hasClash = event.id in clashingEventIds,
-                        onClick = { onEventClick(event.id) },
-                        showDate = section.showDate,
-                    )
-                }
+        }
+
+        // Grouped Agenda
+        sections.forEach { section ->
+            item(key = "section_${section.title}") {
+                Text(
+                    text = section.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = semantic.softText,
+                    modifier = Modifier.padding(top = 6.dp, start = 2.dp),
+                )
+            }
+            items(section.events, key = { it.id }) { event ->
+                EventListCard(
+                    event = event,
+                    hasClash = event.id in clashingEventIds,
+                    onClick = { onEventClick(event.id) },
+                    showDate = section.showDate,
+                )
             }
         }
     }

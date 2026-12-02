@@ -1,11 +1,7 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +30,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,20 +40,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.data.local.PlaceReminderEntity
 import com.example.data.local.PlaceStatus
 import com.example.ui.components.DatewiseCard
 import com.example.ui.components.DatewisePrimaryButton
+import com.example.ui.components.FOCUSED_MAP_ZOOM
 import com.example.ui.components.LocationPausedBanner
 import com.example.ui.components.OsmOverviewMap
 import com.example.ui.components.PlaceReminderCard
 import com.example.ui.theme.DatewiseDimens
-import com.example.ui.theme.DatewiseMotion
 import com.example.ui.theme.DatewiseThemeTokens
 import kotlinx.coroutines.launch
 
@@ -64,6 +64,7 @@ fun PlacesScreen(
     reminders: List<PlaceReminderEntity>,
     showLocationPausedBanner: Boolean,
     isDarkTheme: Boolean,
+    onGetLastKnownLocation: suspend () -> Pair<Double, Double>?,
     onRequestCurrentLocation: suspend () -> Pair<Double, Double>?,
     onReminderClick: (Long) -> Unit,
     onAddPlaceReminder: () -> Unit,
@@ -76,17 +77,39 @@ fun PlacesScreen(
     var showMapView by remember { mutableStateOf(false) }
     var selectedMapReminder by remember { mutableStateOf<PlaceReminderEntity?>(null) }
     var cameraTarget by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var cameraZoom by remember { mutableDoubleStateOf(FOCUSED_MAP_ZOOM) }
     var cameraMoveNonce by remember { mutableIntStateOf(0) }
+    var hasInitializedMapCenter by remember { mutableStateOf(false) }
 
     val waiting = remember(reminders) { reminders.filter { it.placeStatus == PlaceStatus.WAITING } }
     val paused = remember(reminders) { reminders.filter { it.placeStatus == PlaceStatus.PAUSED } }
     val done = remember(reminders) { reminders.filter { it.placeStatus == PlaceStatus.DONE } }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        // Header row with List / Map toggle at top right
+    // When entering Map view for the first time, centre on user's last known location at zoom 16 if allowed;
+    // otherwise OsmOverviewMap stays centred on Abuja, Nigeria at zoom 12.
+    LaunchedEffect(showMapView) {
+        if (showMapView && !hasInitializedMapCenter) {
+            hasInitializedMapCenter = true
+            val lastKnown = onGetLastKnownLocation()
+            if (lastKnown != null) {
+                cameraTarget = lastKnown
+                cameraZoom = FOCUSED_MAP_ZOOM
+                cameraMoveNonce += 1
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        // Fixed header with "Places" title and List / Map switch always visible on top
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .zIndex(2f)
                 .padding(horizontal = DatewiseDimens.ScreenMargin, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -132,6 +155,8 @@ fun PlacesScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .zIndex(2f)
                     .padding(horizontal = DatewiseDimens.ScreenMargin)
                     .padding(bottom = 10.dp),
             ) {
@@ -139,86 +164,82 @@ fun PlacesScreen(
             }
         }
 
-        AnimatedContent(
-            targetState = showMapView,
-            transitionSpec = {
-                fadeIn(tween(DatewiseMotion.StandardMs)) togetherWith
-                    fadeOut(tween(DatewiseMotion.FastMs))
-            },
-            label = "places_list_map_toggle",
-            modifier = Modifier.weight(1f),
-        ) { isMap ->
-            if (isMap) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    OsmOverviewMap(
-                        reminders = waiting,
-                        cameraTarget = cameraTarget,
-                        cameraMoveNonce = cameraMoveNonce,
-                        isDarkTheme = isDarkTheme,
-                        onSelectReminder = { reminder -> selectedMapReminder = reminder },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+        // Fixed clipped content area strictly below the header and above the bottom bar
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds(),
+        ) {
+            if (showMapView) {
+                OsmOverviewMap(
+                    reminders = waiting,
+                    cameraTarget = cameraTarget,
+                    cameraZoom = cameraZoom,
+                    cameraMoveNonce = cameraMoveNonce,
+                    isDarkTheme = isDarkTheme,
+                    onSelectReminder = { reminder -> selectedMapReminder = reminder },
+                    modifier = Modifier.fillMaxSize(),
+                )
 
-                    // Centre-on-me floating button
-                    Surface(
-                        onClick = {
-                            scope.launch {
-                                val loc = onRequestCurrentLocation()
-                                if (loc != null) {
-                                    cameraTarget = loc
-                                    cameraMoveNonce += 1
-                                }
+                // Centre-on-me floating button
+                Surface(
+                    onClick = {
+                        scope.launch {
+                            val loc = onRequestCurrentLocation()
+                            if (loc != null) {
+                                cameraTarget = loc
+                                cameraZoom = FOCUSED_MAP_ZOOM
+                                cameraMoveNonce += 1
                             }
-                        },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, semantic.cardBorder),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(16.dp)
-                            .size(48.dp)
-                            .testTag("places_map_center_me"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.MyLocation,
-                                contentDescription = stringResource(R.string.cd_my_location),
-                                tint = semantic.place,
-                                modifier = Modifier.size(22.dp),
-                            )
                         }
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, semantic.cardBorder),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .size(48.dp)
+                        .testTag("places_map_center_me"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.MyLocation,
+                            contentDescription = stringResource(R.string.cd_my_location),
+                            tint = semantic.place,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
+                }
 
-                    // Selected place card overlay at bottom of map
-                    selectedMapReminder?.let { active ->
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                        ) {
-                            Column {
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    PlaceReminderCard(
-                                        reminder = active,
-                                        onClick = { onReminderClick(active.id) },
-                                        modifier = Modifier.testTag("places_map_selected_card"),
-                                    )
-                                    IconButton(
-                                        onClick = { selectedMapReminder = null },
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(4.dp)
-                                            .size(40.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Close,
-                                            contentDescription = stringResource(R.string.cd_close),
-                                            tint = semantic.softText,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
+                // Selected place card overlay at bottom of map
+                selectedMapReminder?.let { active ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                    ) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            PlaceReminderCard(
+                                reminder = active,
+                                onClick = { onReminderClick(active.id) },
+                                modifier = Modifier.testTag("places_map_selected_card"),
+                            )
+                            IconButton(
+                                onClick = { selectedMapReminder = null },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(40.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.cd_close),
+                                    tint = semantic.softText,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }

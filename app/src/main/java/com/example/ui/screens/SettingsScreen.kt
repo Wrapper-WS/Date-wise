@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.app.TimePickerDialog
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,27 +23,39 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +66,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -64,6 +80,7 @@ import com.example.places.PlaceRuleEvaluator
 import com.example.reminders.DeviceCalendarOption
 import com.example.reminders.PhoneCalendarBridge
 import com.example.reminders.ReminderScheduler
+import com.example.ui.KeyCheckUiState
 import com.example.ui.components.DatewiseCard
 import com.example.ui.theme.DatewiseDimens
 import com.example.ui.theme.DatewiseThemeTokens
@@ -92,15 +109,29 @@ fun SettingsScreen(
     onSetPlaceCooldownHours: (Int) -> Unit = {},
     onSetPlaceQuietHours: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
     onOpenCheckPlaceReminders: () -> Unit = {},
+    maskedSavedReadingKey: String = "",
+    keyCheckState: KeyCheckUiState = KeyCheckUiState.Idle,
+    focusFlyerReadingTrigger: Int = 0,
+    onSaveReadingKey: (String) -> Unit = {},
+    onCheckReadingKey: (String) -> Unit = {},
+    onRemoveReadingKey: () -> Unit = {},
     onClearAllData: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val semantic = DatewiseThemeTokens.semantic
+    val listState = rememberLazyListState()
     var showClearConfirm by remember { mutableStateOf(false) }
     var showCalendarPicker by remember { mutableStateOf(false) }
     var exactAlarmsAllowed by remember { mutableStateOf(reminderScheduler.canScheduleExactAlarms()) }
+    var readingKeyInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(focusFlyerReadingTrigger) {
+        if (focusFlyerReadingTrigger > 0) {
+            listState.animateScrollToItem(2)
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -126,6 +157,7 @@ fun SettingsScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = DatewiseDimens.ScreenMargin,
@@ -172,6 +204,242 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // 1b. Flyer reading (in-app Gemini key)
+        item(key = "flyer_reading_card") {
+            DatewiseCard {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Key,
+                        contentDescription = stringResource(R.string.cd_reading_key),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_flyer_reading_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                if (maskedSavedReadingKey.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.settings_key_saved_masked, maskedSavedReadingKey),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = semantic.free,
+                        modifier = Modifier.testTag("flyer_key_masked_display"),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = readingKeyInput,
+                        onValueChange = { readingKeyInput = it },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.settings_your_reading_key),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                text = maskedSavedReadingKey.ifEmpty {
+                                    stringResource(R.string.settings_key_placeholder)
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = semantic.softText,
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (readingKeyInput.isNotBlank()) {
+                                    onSaveReadingKey(readingKeyInput)
+                                    readingKeyInput = ""
+                                }
+                            },
+                        ),
+                        shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("flyer_key_input"),
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val pasted = clipboard?.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                                ?.trim()
+                                .orEmpty()
+                            if (pasted.isNotEmpty()) {
+                                onSaveReadingKey(pasted)
+                                readingKeyInput = ""
+                            }
+                        },
+                        modifier = Modifier
+                            .height(54.dp)
+                            .testTag("flyer_key_paste_button"),
+                        shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                        border = BorderStroke(1.dp, semantic.cardBorder),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.paste_button),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            val toCheck = readingKeyInput
+                            if (toCheck.isNotBlank()) {
+                                readingKeyInput = ""
+                            }
+                            onCheckReadingKey(toCheck)
+                        },
+                        enabled = keyCheckState != KeyCheckUiState.Checking,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("flyer_key_check_button"),
+                        shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    ) {
+                        if (keyCheckState == KeyCheckUiState.Checking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.settings_check_my_key),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            readingKeyInput = ""
+                            onRemoveReadingKey()
+                        },
+                        enabled = (maskedSavedReadingKey.isNotEmpty() || readingKeyInput.isNotBlank()) &&
+                            keyCheckState != KeyCheckUiState.Checking,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("flyer_key_remove_button"),
+                        shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                        border = BorderStroke(1.dp, semantic.cardBorder),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_remove_my_key),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+
+                when (keyCheckState) {
+                    KeyCheckUiState.Success -> {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("flyer_key_status_success"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircleOutline,
+                                contentDescription = null,
+                                tint = semantic.free,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_key_works),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = semantic.free,
+                            )
+                        }
+                    }
+                    KeyCheckUiState.Failed -> {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("flyer_key_status_failed"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                tint = semantic.clash,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_key_failed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = semantic.clash,
+                            )
+                        }
+                    }
+                    KeyCheckUiState.Offline -> {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("flyer_key_status_offline"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.WifiOff,
+                                contentDescription = null,
+                                tint = semantic.headsUp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_key_offline),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = semantic.headsUp,
+                            )
+                        }
+                    }
+                    KeyCheckUiState.Idle, KeyCheckUiState.Checking -> Unit
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.settings_flyer_key_help),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.softText,
+                )
             }
         }
 

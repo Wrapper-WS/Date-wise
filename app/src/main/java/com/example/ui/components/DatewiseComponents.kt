@@ -860,6 +860,7 @@ fun ZoomableFlyerDialog(
 fun ReadingStatusOverlay(
     state: ReadingUiState,
     onRetry: (flyerPath: String?, messageText: String?) -> Unit,
+    onSetItUp: () -> Unit = {},
     onTypeYourself: () -> Unit,
     onKeepForLater: (flyerPath: String?, messageText: String?) -> Unit,
     onDismiss: () -> Unit,
@@ -958,7 +959,17 @@ fun ReadingStatusOverlay(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(modifier = Modifier.height(16.dp))
-                    if (state.retryFlyerPath != null || state.retryMessageText != null) {
+                    if (state.isKeyMissing) {
+                        DatewisePrimaryButton(
+                            text = stringResource(R.string.action_set_it_up),
+                            onClick = {
+                                onDismiss()
+                                onSetItUp()
+                            },
+                            modifier = Modifier.testTag("reading_set_it_up_button"),
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                    } else if (state.retryFlyerPath != null || state.retryMessageText != null) {
                         DatewisePrimaryButton(
                             text = stringResource(R.string.action_try_again),
                             onClick = { onRetry(state.retryFlyerPath, state.retryMessageText) },
@@ -982,7 +993,7 @@ fun ReadingStatusOverlay(
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
-                    if (state.retryFlyerPath != null || state.retryMessageText != null) {
+                    if (!state.isKeyMissing && (state.retryFlyerPath != null || state.retryMessageText != null)) {
                         Spacer(modifier = Modifier.height(6.dp))
                         TextButton(
                             onClick = { onKeepForLater(state.retryFlyerPath, state.retryMessageText) },
