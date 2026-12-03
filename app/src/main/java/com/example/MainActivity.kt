@@ -21,8 +21,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -37,9 +38,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -62,6 +65,7 @@ import com.example.ui.screens.AddEventSheet
 import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.CheckDetailsScreen
 import com.example.ui.screens.CheckPlaceRemindersScreen
+import com.example.ui.screens.CheckRemindersScreen
 import com.example.ui.screens.EventDetailScreen
 import com.example.ui.screens.FreeDayCheckerScreen
 import com.example.ui.screens.HomeScreen
@@ -90,6 +94,7 @@ private object Routes {
     const val PLACE_EDITOR = "place_editor"
     const val PLACE_DETAIL = "place_detail/{placeId}"
     const val CHECK_PLACE_REMINDERS = "check_place_reminders"
+    const val CHECK_REMINDERS = "check_reminders"
 
     fun eventDetail(id: Long) = "event_detail/$id"
     fun placeDetail(id: Long) = "place_detail/$id"
@@ -105,6 +110,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         if (savedInstanceState == null) {
             handleIncomingIntent(intent)
         }
@@ -367,6 +373,9 @@ private fun DatewiseMainApp(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: Routes.HOME
     val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.CALENDAR, Routes.PLACES, Routes.SETTINGS)
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val bottomBarVisible = showBottomBar && !isImeVisible
 
     val currentTab = when (currentRoute) {
         Routes.CALENDAR -> MainTab.CALENDAR
@@ -378,10 +387,19 @@ private fun DatewiseMainApp(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = if (!bottomBarVisible && !isImeVisible) {
+                    Modifier.navigationBarsPadding()
+                } else {
+                    Modifier
+                },
+            )
+        },
         bottomBar = {
-            if (showBottomBar) {
+            if (bottomBarVisible) {
                 DatewiseBottomBar(
                     currentTab = currentTab,
                     onSelectTab = { tab ->
@@ -408,7 +426,7 @@ private fun DatewiseMainApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(bottom = innerPadding.calculateBottomPadding()),
         ) {
             NavHost(
                 navController = navController,
@@ -487,6 +505,14 @@ private fun DatewiseMainApp(
                         onSetSundayLookAhead = viewModel::setSundayLookAheadEnabled,
                         onSetTightGapMinutes = viewModel::setTightGapMinutes,
                         onTestReminder = viewModel::triggerTestReminder,
+                        onSetReminderStyle = viewModel::setReminderStyle,
+                        onSetAlarmSound = viewModel::setAlarmSound,
+                        onSetAlarmGradualVolume = viewModel::setAlarmGradualVolume,
+                        onSetAlarmVibrate = viewModel::setAlarmVibrate,
+                        onSetAlarmSnoozeMinutes = viewModel::setAlarmSnoozeMinutes,
+                        onSetAlarmRingAgainIfMissed = viewModel::setAlarmRingAgainIfMissed,
+                        onTestAlarm = viewModel::triggerTestAlarm,
+                        onOpenCheckReminders = { navController.navigate(Routes.CHECK_REMINDERS) },
                         onSetCheckPhoneCalendar = viewModel::setCheckPhoneCalendarForClashes,
                         onSetAddPhoneCalendar = viewModel::setAddEventsToPhoneCalendar,
                         writableCalendars = writableCalendars,
@@ -559,6 +585,14 @@ private fun DatewiseMainApp(
                     )
                 }
 
+                composable(Routes.CHECK_REMINDERS) {
+                    CheckRemindersScreen(
+                        reminderScheduler = viewModel.reminderScheduler,
+                        onTestAlarm = viewModel::triggerTestAlarm,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
                 composable(Routes.CHECK) {
                     val activeSession = checkSession
                     if (activeSession != null) {
@@ -568,19 +602,16 @@ private fun DatewiseMainApp(
                             externalBusySlots = externalSlots,
                             preferences = preferences,
                             onBack = { navController.popBackStack() },
-                            onSave = { draftsToSave, status, dayBefore, twoHours, thirtyMins, morningOf, customMillis ->
+                            onSave = { itemsToSave ->
                                 viewModel.saveEventsFromCheck(
-                                    draftsToSave = draftsToSave,
-                                    status = status,
-                                    reminderDayBefore = dayBefore,
-                                    reminderTwoHours = twoHours,
-                                    reminderThirtyMins = thirtyMins,
-                                    reminderMorningOf = morningOf,
-                                    customReminderEpochMillis = customMillis,
+                                    itemsToSave = itemsToSave,
                                     editingEventId = activeSession.editingEventId,
                                     fromWaitingItemId = activeSession.fromWaitingItemId,
                                     onSaved = {
-                                        navController.popBackStack()
+                                        navController.navigate(Routes.HOME) {
+                                            popUpTo(Routes.HOME) { inclusive = false }
+                                            launchSingleTop = true
+                                        }
                                     },
                                 )
                             },
@@ -604,7 +635,7 @@ private fun DatewiseMainApp(
                         onBack = { navController.popBackStack() },
                         onEdit = { ev -> viewModel.startEditEvent(ev) },
                         onStatusChange = { ev, st -> viewModel.updateEventStatus(ev, st) },
-                        onUpdateReminders = { ev, dayBefore, twoHours, thirtyMins, morningOf, customMillis ->
+                        onUpdateReminders = { ev, dayBefore, twoHours, thirtyMins, morningOf, customMillis, ringLikeAlarm ->
                             viewModel.updateEventReminders(
                                 event = ev,
                                 dayBefore = dayBefore,
@@ -612,6 +643,7 @@ private fun DatewiseMainApp(
                                 thirtyMins = thirtyMins,
                                 morningOf = morningOf,
                                 customEpochMillis = customMillis,
+                                ringLikeAlarm = ringLikeAlarm,
                             )
                         },
                         onDelete = { ev -> viewModel.deleteEvent(ev) },

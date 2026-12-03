@@ -18,6 +18,12 @@ private val Context.datewiseDataStore: DataStore<Preferences> by preferencesData
     name = "datewise_prefs",
 )
 
+enum class ReminderStyle {
+    ALARM,
+    LOUD_NOTIFICATION,
+    QUIET_NOTIFICATION,
+}
+
 data class UserPreferences(
     val hasCompletedOnboarding: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -38,6 +44,13 @@ data class UserPreferences(
     val placeQuietHoursEnabled: Boolean = false,
     val placeQuietStartHour: Int = 22,
     val placeQuietEndHour: Int = 7,
+    val reminderStyle: ReminderStyle = ReminderStyle.ALARM,
+    val alarmSoundUri: String = "",
+    val alarmSoundName: String = "",
+    val alarmGradualVolume: Boolean = true,
+    val alarmVibrate: Boolean = true,
+    val alarmSnoozeMinutes: Int = 10,
+    val alarmRingAgainIfMissed: Boolean = true,
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -62,11 +75,20 @@ class PreferencesRepository(private val context: Context) {
         val PLACE_QUIET_HOURS_ENABLED = booleanPreferencesKey("place_quiet_hours_enabled")
         val PLACE_QUIET_START_HOUR = intPreferencesKey("place_quiet_start_hour")
         val PLACE_QUIET_END_HOUR = intPreferencesKey("place_quiet_end_hour")
+        val REMINDER_STYLE = stringPreferencesKey("reminder_style")
+        val ALARM_SOUND_URI = stringPreferencesKey("alarm_sound_uri")
+        val ALARM_SOUND_NAME = stringPreferencesKey("alarm_sound_name")
+        val ALARM_GRADUAL_VOLUME = booleanPreferencesKey("alarm_gradual_volume")
+        val ALARM_VIBRATE = booleanPreferencesKey("alarm_vibrate")
+        val ALARM_SNOOZE_MINUTES = intPreferencesKey("alarm_snooze_minutes")
+        val ALARM_RING_AGAIN_IF_MISSED = booleanPreferencesKey("alarm_ring_again_if_missed")
     }
 
     val preferences: Flow<UserPreferences> = context.datewiseDataStore.data.map { prefs ->
         val rawTheme = prefs[Keys.THEME_MODE]
         val theme = ThemeMode.entries.firstOrNull { it.name == rawTheme } ?: ThemeMode.SYSTEM
+        val rawStyle = prefs[Keys.REMINDER_STYLE]
+        val style = ReminderStyle.entries.firstOrNull { it.name == rawStyle } ?: ReminderStyle.ALARM
         UserPreferences(
             hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
             themeMode = theme,
@@ -87,6 +109,13 @@ class PreferencesRepository(private val context: Context) {
             placeQuietHoursEnabled = prefs[Keys.PLACE_QUIET_HOURS_ENABLED] ?: false,
             placeQuietStartHour = prefs[Keys.PLACE_QUIET_START_HOUR] ?: 22,
             placeQuietEndHour = prefs[Keys.PLACE_QUIET_END_HOUR] ?: 7,
+            reminderStyle = style,
+            alarmSoundUri = prefs[Keys.ALARM_SOUND_URI] ?: "",
+            alarmSoundName = prefs[Keys.ALARM_SOUND_NAME] ?: "",
+            alarmGradualVolume = prefs[Keys.ALARM_GRADUAL_VOLUME] ?: true,
+            alarmVibrate = prefs[Keys.ALARM_VIBRATE] ?: true,
+            alarmSnoozeMinutes = (prefs[Keys.ALARM_SNOOZE_MINUTES] ?: 10).coerceIn(5, 15),
+            alarmRingAgainIfMissed = prefs[Keys.ALARM_RING_AGAIN_IF_MISSED] ?: true,
         )
     }
 
@@ -164,5 +193,32 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.PLACE_QUIET_START_HOUR] = startHour.coerceIn(0, 23)
             it[Keys.PLACE_QUIET_END_HOUR] = endHour.coerceIn(0, 23)
         }
+    }
+
+    suspend fun setReminderStyle(style: ReminderStyle) {
+        context.datewiseDataStore.edit { it[Keys.REMINDER_STYLE] = style.name }
+    }
+
+    suspend fun setAlarmSound(uri: String, name: String) {
+        context.datewiseDataStore.edit {
+            it[Keys.ALARM_SOUND_URI] = uri
+            it[Keys.ALARM_SOUND_NAME] = name
+        }
+    }
+
+    suspend fun setAlarmGradualVolume(enabled: Boolean) {
+        context.datewiseDataStore.edit { it[Keys.ALARM_GRADUAL_VOLUME] = enabled }
+    }
+
+    suspend fun setAlarmVibrate(enabled: Boolean) {
+        context.datewiseDataStore.edit { it[Keys.ALARM_VIBRATE] = enabled }
+    }
+
+    suspend fun setAlarmSnoozeMinutes(minutes: Int) {
+        context.datewiseDataStore.edit { it[Keys.ALARM_SNOOZE_MINUTES] = minutes.coerceIn(5, 15) }
+    }
+
+    suspend fun setAlarmRingAgainIfMissed(enabled: Boolean) {
+        context.datewiseDataStore.edit { it[Keys.ALARM_RING_AGAIN_IF_MISSED] = enabled }
     }
 }

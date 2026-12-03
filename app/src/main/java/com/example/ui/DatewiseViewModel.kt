@@ -34,6 +34,7 @@ import com.example.data.local.WaitingItemEntity
 import com.example.data.local.WaitingKind
 import com.example.data.local.WaitingStatus
 import com.example.data.prefs.PreferencesRepository
+import com.example.data.prefs.ReminderStyle
 import com.example.data.prefs.SecureKeyMasker
 import com.example.data.prefs.SecureKeyStore
 import com.example.data.prefs.UserPreferences
@@ -96,6 +97,17 @@ data class CheckSession(
     val editingEventId: Long? = null,
     val fromWaitingItemId: Long? = null,
     val isManualEntry: Boolean = false,
+)
+
+data class CheckEventSaveItem(
+    val draft: ExtractedEventDraft,
+    val status: EventStatus,
+    val reminderDayBefore: Boolean,
+    val reminderTwoHours: Boolean,
+    val reminderThirtyMins: Boolean,
+    val reminderMorningOf: Boolean,
+    val customReminderEpochMillis: Long?,
+    val ringLikeAlarm: Boolean = true,
 )
 
 data class WaitingItemFailure(
@@ -447,9 +459,37 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    fun setReminderStyle(style: ReminderStyle) {
+        viewModelScope.launch { prefsRepo.setReminderStyle(style) }
+    }
+
+    fun setAlarmSound(uri: String, name: String) {
+        viewModelScope.launch { prefsRepo.setAlarmSound(uri, name) }
+    }
+
+    fun setAlarmGradualVolume(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setAlarmGradualVolume(enabled) }
+    }
+
+    fun setAlarmVibrate(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setAlarmVibrate(enabled) }
+    }
+
+    fun setAlarmSnoozeMinutes(minutes: Int) {
+        viewModelScope.launch { prefsRepo.setAlarmSnoozeMinutes(minutes) }
+    }
+
+    fun setAlarmRingAgainIfMissed(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setAlarmRingAgainIfMissed(enabled) }
+    }
+
+    fun triggerTestAlarm() {
+        reminderScheduler.scheduleTestAlarmInTenSeconds()
+        showNotice(appContext.getString(R.string.alarm_test_scheduled))
+    }
+
     fun triggerTestReminder() {
-        reminderScheduler.scheduleOneMinuteTestReminder()
-        showNotice(appContext.getString(R.string.test_reminder_scheduled))
+        triggerTestAlarm()
     }
 
     fun startManualEntry(prefillDate: LocalDate? = null) {
@@ -925,13 +965,7 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun saveEventsFromCheck(
-        draftsToSave: List<ExtractedEventDraft>,
-        status: EventStatus,
-        reminderDayBefore: Boolean,
-        reminderTwoHours: Boolean,
-        reminderThirtyMins: Boolean,
-        reminderMorningOf: Boolean,
-        customReminderEpochMillis: Long?,
+        itemsToSave: List<CheckEventSaveItem>,
         editingEventId: Long?,
         fromWaitingItemId: Long?,
         onSaved: (Long?) -> Unit,
@@ -939,8 +973,10 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val prefs = prefsRepo.getCurrentPreferences()
             var lastSavedId: Long? = null
+            var savedCount = 0
 
-            for (draft in draftsToSave) {
+            for (item in itemsToSave) {
+                val draft = item.draft
                 if (draft.startDate.isBlank()) continue
                 val existing = editingEventId?.let { scheduleRepo.getEventById(it) }
                 val resolvedSource = existing?.sourceType ?: when {
@@ -965,14 +1001,15 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                     link = draft.link.trim(),
                     notes = draft.notes.trim(),
                     summary = draft.summary.trim(),
-                    status = status.name,
+                    status = item.status.name,
                     flyerPath = draft.flyerPath ?: existing?.flyerPath,
                     sourceType = resolvedSource,
-                    reminderDayBefore = reminderDayBefore,
-                    reminderTwoHours = reminderTwoHours,
-                    reminderThirtyMins = reminderThirtyMins,
-                    reminderMorningOf = reminderMorningOf,
-                    customReminderEpochMillis = customReminderEpochMillis,
+                    reminderDayBefore = item.reminderDayBefore,
+                    reminderTwoHours = item.reminderTwoHours,
+                    reminderThirtyMins = item.reminderThirtyMins,
+                    reminderMorningOf = item.reminderMorningOf,
+                    customReminderEpochMillis = item.customReminderEpochMillis,
+                    ringLikeAlarm = item.ringLikeAlarm,
                     deviceCalendarEventId = existing?.deviceCalendarEventId,
                     createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                 )
@@ -987,12 +1024,21 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
                 lastSavedId = savedId
+                savedCount++
             }
 
             if (fromWaitingItemId != null) {
                 scheduleRepo.deleteWaiting(fromWaitingItemId)
             }
             _checkSession.value = null
+            if (savedCount > 0) {
+                val message = if (savedCount == 1) {
+                    "1 event saved. Reminders are set."
+                } else {
+                    "$savedCount events saved. Reminders are set."
+                }
+                showNotice(message)
+            }
             onSaved(lastSavedId)
         }
     }
@@ -1012,6 +1058,7 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
         thirtyMins: Boolean = event.reminderThirtyMins,
         morningOf: Boolean = event.reminderMorningOf,
         customEpochMillis: Long? = event.customReminderEpochMillis,
+        ringLikeAlarm: Boolean = event.ringLikeAlarm,
     ) {
         viewModelScope.launch {
             val updated = event.copy(
@@ -1020,6 +1067,7 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                 reminderThirtyMins = thirtyMins,
                 reminderMorningOf = morningOf,
                 customReminderEpochMillis = customEpochMillis,
+                ringLikeAlarm = ringLikeAlarm,
             )
             scheduleRepo.saveEvent(updated)
             reminderScheduler.scheduleForEvent(updated)

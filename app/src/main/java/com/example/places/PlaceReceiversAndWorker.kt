@@ -10,16 +10,63 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.example.R
 import com.example.data.local.DatewiseDatabase
 import com.example.data.local.PlaceFrequency
+import com.example.data.local.PlaceReminderEntity
 import com.example.data.local.PlaceStatus
+import com.example.data.local.PlaceTrigger
 import com.example.data.prefs.PreferencesRepository
+import com.example.data.prefs.ReminderStyle
+import com.example.data.prefs.UserPreferences
+import com.example.domain.DateTimeFormatting
+import com.example.reminders.AlarmKind
+import com.example.reminders.AlarmPayload
+import com.example.reminders.ReminderAlarmService
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.time.LocalTime
 import java.util.concurrent.TimeUnit
+
+private fun firePlaceReminder(
+    context: Context,
+    reminder: PlaceReminderEntity,
+    prefs: UserPreferences,
+    engine: PlaceGeofenceEngine,
+) {
+    val shouldRingLikeAlarm = prefs.reminderStyle == ReminderStyle.ALARM && reminder.ringLikeAlarm
+    if (shouldRingLikeAlarm) {
+        val subtitle = when (reminder.placeTrigger) {
+            PlaceTrigger.ARRIVE -> context.getString(R.string.place_notif_arrive, reminder.name)
+            PlaceTrigger.LEAVE -> context.getString(R.string.place_notif_leave, reminder.name)
+        }
+        val payload = AlarmPayload(
+            key = "place_${reminder.id}",
+            kind = AlarmKind.PLACE,
+            placeId = reminder.id,
+            eventId = reminder.linkedEventId ?: -1L,
+            title = reminder.name,
+            timeDisplay = DateTimeFormatting.formatTime(LocalTime.now()),
+            place = reminder.name,
+            subtitleLine = subtitle,
+            note = reminder.note,
+            flyerPath = reminder.linkedFlyerPath,
+            ringLikeAlarm = reminder.ringLikeAlarm,
+            attemptNumber = 1,
+            notificationId = PlaceReminderConstants.notificationIdFor(reminder.id),
+            maxRingMillis = AlarmPayload.PLACE_MAX_RING_MS,
+        )
+        ReminderAlarmService.startAlarm(context, payload)
+    } else {
+        engine.postPlaceNotification(
+            reminder = reminder,
+            quiet = prefs.reminderStyle == ReminderStyle.QUIET_NOTIFICATION,
+        )
+    }
+}
 
 class PlaceGeofenceReceiver : BroadcastReceiver() {
 
@@ -51,7 +98,7 @@ class PlaceGeofenceReceiver : BroadcastReceiver() {
                     val reminder = dao.getById(placeId) ?: continue
                     if (!PlaceRuleEvaluator.shouldRingNow(reminder, prefs)) continue
 
-                    engine.postPlaceNotification(reminder)
+                    firePlaceReminder(context, reminder, prefs, engine)
                     dao.updateLastRang(placeId, System.currentTimeMillis())
 
                     if (reminder.isTestReminder) {
@@ -77,6 +124,7 @@ class PlaceActionReceiver : BroadcastReceiver() {
             try {
                 val db = DatewiseDatabase.getInstance(context)
                 val dao = db.placeReminderDao()
+                val prefs = PreferencesRepository(context).getCurrentPreferences()
                 val engine = PlaceGeofenceEngine(context)
 
                 when (intent.action) {
@@ -96,7 +144,7 @@ class PlaceActionReceiver : BroadcastReceiver() {
                     PlaceReminderConstants.ACTION_PLACE_DELAYED_FIRE -> {
                         val reminder = dao.getById(placeId)
                         if (reminder != null && reminder.placeStatus != PlaceStatus.DONE) {
-                            engine.postPlaceNotification(reminder)
+                            firePlaceReminder(context, reminder, prefs, engine)
                         }
                     }
                 }

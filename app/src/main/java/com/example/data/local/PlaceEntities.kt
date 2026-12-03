@@ -42,6 +42,7 @@ data class PlaceReminderEntity(
     val linkedEventId: Long? = null,
     val linkedFlyerPath: String? = null,
     val isTestReminder: Boolean = false,
+    val ringLikeAlarm: Boolean = true,
 ) {
     val placeTrigger: PlaceTrigger
         get() = PlaceTrigger.entries.firstOrNull { it.name == trigger } ?: PlaceTrigger.ARRIVE

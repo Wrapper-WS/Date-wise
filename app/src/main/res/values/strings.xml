@@ -43,6 +43,23 @@
     <string name="save_changes">Save changes</string>
     <string name="multi_event_header">We found %1$d events. Choose the ones to save.</string>
     <string name="save_multiple_events">Save %1$d events</string>
+    <string name="check_found_one">1 event found</string>
+    <string name="check_found_many">%1$d events found</string>
+    <string name="check_things_one">1 thing to check</string>
+    <string name="check_things_many">%1$d things to check</string>
+    <string name="check_original_message">Original message</string>
+    <string name="check_flyer_label">Flyer</string>
+    <string name="check_show_all">Show all</string>
+    <string name="check_show_less">Show less</string>
+    <string name="check_we_found_events">We found %1$d events</string>
+    <string name="check_tick_to_save">Tick the ones to save.</string>
+    <string name="check_select_all">Select all</string>
+    <string name="check_section_details">Event details</string>
+    <string name="check_section_plan">Your plan</string>
+    <string name="check_section_extra">Extra details</string>
+    <string name="check_section_reminders">Reminders</string>
+    <string name="check_save_event">Save event</string>
+    <string name="check_choose_date_for">Choose a date for %1$s.</string>
 
     <!-- Errors & Missing (Approved Wording) -->
     <string name="error_nothing_found">We could not find an event in this. You can type it yourself.</string>
@@ -134,6 +151,37 @@
     <string name="test_reminder_scheduled">A test reminder will ring in 1 minute. Lock your phone and wait.</string>
     <string name="channel_event_reminders">Event reminders</string>
     <string name="channel_daily_summary">Daily summary</string>
+    <string name="channel_reminder_alarms">Reminder alarms</string>
+    <string name="channel_quiet_reminders">Quiet reminders</string>
+
+    <!-- Real Alarm Clock & Settings (Approved Plain Wording) -->
+    <string name="alarm_label_reminder">Reminder</string>
+    <string name="alarm_slide_to_dismiss">Slide to dismiss</string>
+    <string name="alarm_snooze_minutes">Snooze %1$d minutes</string>
+    <string name="alarm_open_event">Open event</string>
+    <string name="alarm_dismiss">Dismiss</string>
+    <string name="alarm_snooze">Snooze</string>
+    <string name="alarm_missed_title">Missed reminder: %1$s</string>
+    <string name="alarm_missed_label">Missed reminder</string>
+    <string name="alarm_test_button">Test alarm</string>
+    <string name="alarm_test_scheduled">Test alarm will ring in 10 seconds. Lock your phone to check it.</string>
+    <string name="alarm_ring_like_alarm">Ring like an alarm</string>
+    <string name="alarm_ring_like_alarm_sub">Turn off to get a normal notification instead</string>
+    <string name="settings_alarm_style_title">Alarm style</string>
+    <string name="settings_reminder_style_label">Reminder style</string>
+    <string name="settings_style_alarm">Alarm</string>
+    <string name="settings_style_loud">Loud notification</string>
+    <string name="settings_style_quiet">Quiet notification</string>
+    <string name="settings_alarm_sound_label">Alarm sound</string>
+    <string name="settings_alarm_sound_default">Default alarm sound</string>
+    <string name="settings_alarm_gradual">Start softly and get louder</string>
+    <string name="settings_alarm_vibrate">Vibrate</string>
+    <string name="settings_alarm_snooze_length">Snooze length</string>
+    <string name="settings_alarm_ring_again">Ring again if I miss it</string>
+    <string name="settings_alarm_ring_again_sub">Ring again after 5 minutes, up to 3 times</string>
+    <string name="setup_alarm_title">Let Datewise ring like an alarm</string>
+    <string name="check_alarm_volume_zero">Your alarm volume is turned down. Turn it up with the volume buttons.</string>
+    <string name="check_dnd_note">If Do Not Disturb is blocking alarms on your phone, allow alarms in its settings.</string>
 
     <!-- Settings & Calendar (Approved Wording) -->
     <string name="settings_phone_cal_clash">Also check my phone calendar for clashes</string>
@@ -152,7 +200,7 @@
     <string name="free_days_toggle">Free days</string>
 
     <string name="all_day">All day</string>
-    <string name="from_phone_calendar">From phone calendar</string>
+    <string name="from_phone_calendar">Phone calendar</string>
 
     <!-- Flyer Reading Key Setup -->
     <string name="action_set_it_up">Set it up</string>

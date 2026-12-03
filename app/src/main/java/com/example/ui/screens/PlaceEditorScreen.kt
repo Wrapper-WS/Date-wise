@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -23,11 +25,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,10 +78,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -122,7 +134,7 @@ private enum class PlaceSheetState {
 
 private val DEFAULT_MY_PLACE_PRESETS = listOf("Home", "Work", "Church", "Campus", "Market")
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun PlaceEditorScreen(
     seed: PlaceEditorSeed,
@@ -138,8 +150,12 @@ fun PlaceEditorScreen(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val semantic = DatewiseThemeTokens.semantic
     val scope = rememberCoroutineScope()
+    val nameBringIntoView = remember { BringIntoViewRequester() }
+    val noteBringIntoView = remember { BringIntoViewRequester() }
+    val formScrollState = rememberScrollState()
 
     val editing = seed.editingReminder
     var name by remember(seed) { mutableStateOf(editing?.name ?: seed.prefillName) }
@@ -155,6 +171,7 @@ fun PlaceEditorScreen(
     var endHour by remember(seed) { mutableIntStateOf(editing?.endHour ?: 20) }
     var endMinute by remember(seed) { mutableIntStateOf(editing?.endMinute ?: 0) }
     var allowedDays by remember(seed) { mutableStateOf(editing?.allowedDayNumbers ?: setOf(1, 2, 3, 4, 5, 6, 7)) }
+    var ringLikeAlarm by remember(seed) { mutableStateOf(editing?.ringLikeAlarm ?: true) }
 
     // Starts on Hidden so the full map is free to use; opens to Half when editing an existing reminder
     var sheetState by remember(seed) {
@@ -185,6 +202,11 @@ fun PlaceEditorScreen(
     var showSaveMyPlaceDialog by remember { mutableStateOf(false) }
     var customMyPlaceName by remember { mutableStateOf("") }
     var locationHelperMessage by remember { mutableStateOf<String?>(null) }
+
+    var isSearchFocused by remember { mutableStateOf(false) }
+    var isCardFieldFocused by remember { mutableStateOf(false) }
+    var preImeSheetState by remember { mutableStateOf<PlaceSheetState?>(null) }
+    var wasImeVisible by remember { mutableStateOf(false) }
 
     fun openHalfIfHidden() {
         if (sheetState == PlaceSheetState.HIDDEN) {
@@ -268,6 +290,7 @@ fun PlaceEditorScreen(
             lastRangAt = editing?.lastRangAt,
             linkedEventId = editing?.linkedEventId ?: seed.linkedEventId,
             linkedFlyerPath = editing?.linkedFlyerPath ?: seed.linkedFlyerPath,
+            ringLikeAlarm = ringLikeAlarm,
         )
     }
 
@@ -283,41 +306,42 @@ fun PlaceEditorScreen(
         }
     }
 
-    // MainActivity Scaffold already supplies status-bar and nav-bar insets, so no extra safeDrawing padding here
-    BoxWithConstraints(
+    val imeBottom = WindowInsets.ime.getBottom(density)
+    val navBarBottom = WindowInsets.navigationBars.getBottom(density)
+    val imeVisible = imeBottom > 0
+    val useImePadding = imeBottom > navBarBottom
+    val statusBarTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+
+    // Automatically expand the Place reminder card when the keyboard opens for card fields,
+    // and restore its previous height when the keyboard closes.
+    LaunchedEffect(imeVisible, isSearchFocused, isCardFieldFocused) {
+        if (imeVisible && !wasImeVisible) {
+            if (!isSearchFocused && sheetState != PlaceSheetState.HIDDEN) {
+                preImeSheetState = sheetState
+                sheetState = PlaceSheetState.FULL
+            }
+        } else if (imeVisible && isCardFieldFocused && !isSearchFocused &&
+            sheetState != PlaceSheetState.FULL && preImeSheetState == null
+        ) {
+            preImeSheetState = sheetState
+            sheetState = PlaceSheetState.FULL
+        } else if (!imeVisible && wasImeVisible) {
+            val savedState = preImeSheetState
+            if (savedState != null) {
+                sheetState = savedState
+                preImeSheetState = null
+            }
+            isCardFieldFocused = false
+        }
+        wasImeVisible = imeVisible
+    }
+
+    // Root Box fills the whole window with NO keyboard padding so the map behind NEVER resizes or moves.
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        val totalHeight = maxHeight
-        val hiddenHeight = 76.dp
-        val halfHeight = (totalHeight * 0.48f).coerceIn(240.dp, (totalHeight - 160.dp).coerceAtLeast(240.dp))
-        val fullHeight = (totalHeight * 0.88f).coerceAtLeast(halfHeight)
-
-        val imeBottomPx = WindowInsets.ime.getBottom(density)
-        val imeVisible = imeBottomPx > 0
-
-        var isDraggingSheet by remember { mutableStateOf(false) }
-        var dragHeightDp by remember { mutableStateOf(hiddenHeight) }
-
-        val targetSheetHeight: Dp = when (sheetState) {
-            PlaceSheetState.HIDDEN -> hiddenHeight
-            PlaceSheetState.HALF -> halfHeight
-            PlaceSheetState.FULL -> fullHeight
-        }
-
-        val animatedSheetHeight by animateDpAsState(
-            targetValue = targetSheetHeight,
-            animationSpec = tween(durationMillis = DatewiseMotion.StandardMs),
-            label = "place_sheet_height",
-        )
-
-        val currentCardHeight: Dp = if (isDraggingSheet) {
-            dragHeightDp.coerceIn(hiddenHeight, fullHeight)
-        } else {
-            animatedSheetHeight
-        }
-
         // Layer 1: Full-screen fixed OpenStreetMap behind the search bar and sliding card
         OsmSinglePinMap(
             latitude = pinLat,
@@ -340,7 +364,7 @@ fun PlaceEditorScreen(
                     }
                 }
             },
-            offlineBannerTopPadding = 114.dp,
+            offlineBannerTopPadding = statusBarTopDp + 114.dp,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -349,6 +373,7 @@ fun PlaceEditorScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .statusBarsPadding()
                 .padding(top = 8.dp, start = 16.dp, end = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -363,6 +388,7 @@ fun PlaceEditorScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -401,6 +427,9 @@ fun PlaceEditorScreen(
                             },
                             modifier = Modifier
                                 .weight(1f)
+                                .onFocusChanged { focusState ->
+                                    isSearchFocused = focusState.isFocused
+                                }
                                 .testTag("place_search_input"),
                         )
                         if (isSearching) {
@@ -436,7 +465,12 @@ fun PlaceEditorScreen(
                     }
 
                     AnimatedVisibility(visible = searchResults.isNotEmpty() || showNotFound) {
-                        Column {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
                             HorizontalDivider(color = semantic.cardBorder)
                             if (showNotFound) {
                                 Text(
@@ -459,6 +493,7 @@ fun PlaceEditorScreen(
                                                 searchResults = emptyList()
                                                 showNotFound = false
                                                 locationHelperMessage = null
+                                                focusManager.clearFocus()
                                                 openHalfIfHidden()
                                             }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -564,150 +599,214 @@ fun PlaceEditorScreen(
             }
         }
 
-        // Layer 3: Floating "Use where I am now" + locate button riding directly above the sliding card
-        val showFloatingControls = !imeVisible && currentCardHeight < (totalHeight - 170.dp)
-        if (showFloatingControls) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = currentCardHeight + 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    onClick = {
-                        scope.launch {
-                            val loc = onRequestCurrentLocation()
-                            if (loc != null) {
-                                pinLat = loc.first
-                                pinLng = loc.second
-                                moveCameraTo(loc.first, loc.second, FOCUSED_MAP_ZOOM)
-                                locationHelperMessage = null
-                                openHalfIfHidden()
-                                val reverse = NominatimSearchService.reverseLookupName(loc.first, loc.second)
-                                if (!reverse.isNullOrBlank() && name.isBlank()) {
-                                    name = reverse
-                                }
-                            } else {
-                                showPermissionDialog = true
-                            }
-                        }
+        // Layer 3 & 4 overlay: applies status bar + keyboard/nav-bar padding ONCE
+        // without ever resizing or moving the map behind it.
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .then(
+                    if (useImePadding) {
+                        Modifier.imePadding()
+                    } else {
+                        Modifier.navigationBarsPadding()
                     },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, semantic.place.copy(alpha = 0.55f)),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("place_use_my_spot_button"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.LocationOn,
-                            contentDescription = null,
-                            tint = semantic.place,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.place_use_my_spot),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
+                ),
+        ) {
+            val visibleHeight = maxHeight
+            val hiddenHeight = 84.dp
+            val halfHeight = if (imeVisible) {
+                (visibleHeight * 0.56f).coerceIn(180.dp, (visibleHeight - 8.dp).coerceAtLeast(180.dp))
+            } else {
+                (visibleHeight * 0.48f).coerceIn(240.dp, (visibleHeight - 160.dp).coerceAtLeast(240.dp))
+            }
+            val fullHeight = if (imeVisible) {
+                (visibleHeight - 8.dp).coerceAtLeast(180.dp)
+            } else {
+                (visibleHeight * 0.88f).coerceAtLeast(halfHeight)
+            }
 
-                Surface(
-                    onClick = {
-                        scope.launch {
-                            val loc = onRequestCurrentLocation()
-                            if (loc != null) {
-                                moveCameraTo(loc.first, loc.second, FOCUSED_MAP_ZOOM)
-                            } else {
-                                showPermissionDialog = true
-                            }
-                        }
-                    },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, semantic.cardBorder),
+            var isDraggingSheet by remember { mutableStateOf(false) }
+            var dragHeightDp by remember { mutableStateOf(hiddenHeight) }
+
+            val targetSheetHeight: Dp = when (sheetState) {
+                PlaceSheetState.HIDDEN -> hiddenHeight
+                PlaceSheetState.HALF -> halfHeight
+                PlaceSheetState.FULL -> fullHeight
+            }
+
+            val animatedSheetHeight by animateDpAsState(
+                targetValue = targetSheetHeight,
+                animationSpec = tween(durationMillis = DatewiseMotion.StandardMs),
+                label = "place_sheet_height",
+            )
+
+            val currentCardHeight: Dp = if (isDraggingSheet) {
+                dragHeightDp.coerceIn(hiddenHeight, fullHeight)
+            } else {
+                animatedSheetHeight.coerceAtMost(fullHeight)
+            }
+
+            // Layer 3: Floating "Use where I am now" + locate button riding directly above the sliding card
+            val showFloatingControls = !imeVisible && currentCardHeight < (visibleHeight - 170.dp)
+            if (showFloatingControls) {
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .testTag("place_locate_me_button"),
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = currentCardHeight + 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.MyLocation,
-                            contentDescription = stringResource(R.string.cd_my_location),
-                            tint = semantic.place,
-                            modifier = Modifier.size(22.dp),
-                        )
+                    Surface(
+                        onClick = {
+                            scope.launch {
+                                val loc = onRequestCurrentLocation()
+                                if (loc != null) {
+                                    pinLat = loc.first
+                                    pinLng = loc.second
+                                    moveCameraTo(loc.first, loc.second, FOCUSED_MAP_ZOOM)
+                                    locationHelperMessage = null
+                                    openHalfIfHidden()
+                                    val reverse = NominatimSearchService.reverseLookupName(loc.first, loc.second)
+                                    if (!reverse.isNullOrBlank() && name.isBlank()) {
+                                        name = reverse
+                                    }
+                                } else {
+                                    showPermissionDialog = true
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, semantic.place.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("place_use_my_spot_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocationOn,
+                                contentDescription = null,
+                                tint = semantic.place,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.place_use_my_spot),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            scope.launch {
+                                val loc = onRequestCurrentLocation()
+                                if (loc != null) {
+                                    moveCameraTo(loc.first, loc.second, FOCUSED_MAP_ZOOM)
+                                } else {
+                                    showPermissionDialog = true
+                                }
+                            }
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, semantic.cardBorder),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("place_locate_me_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.MyLocation,
+                                contentDescription = stringResource(R.string.cd_my_location),
+                                tint = semantic.place,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Layer 4: Draggable 3-height sliding "Place reminder" card (Hidden / Half / Full)
-        // Moves up smoothly with the on-screen keyboard via imePadding()
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .imePadding()
-                .height(
-                    if (imeVisible && sheetState != PlaceSheetState.HIDDEN) {
-                        minOf(currentCardHeight, (totalHeight * 0.65f).coerceAtLeast(260.dp))
-                    } else {
-                        currentCardHeight
-                    },
-                )
-                .testTag("place_sliding_card"),
-            shape = RoundedCornerShape(
-                topStart = DatewiseDimens.SheetTopCorner,
-                topEnd = DatewiseDimens.SheetTopCorner,
-            ),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, semantic.cardBorder),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Draggable header with handle + title + chosen place summary + open/minimise arrow
-                Column(
-                    modifier = Modifier
+            // Layer 4: Draggable 3-height sliding "Place reminder" card (Hidden / Half / Full)
+            // Hide temporarily only while typing in the top map search bar so search results stay clear.
+            val hideCardForTopSearch = isSearchFocused && imeVisible
+            if (!hideCardForTopSearch) {
+                val cardSizeModifier = if (sheetState == PlaceSheetState.HIDDEN && !isDraggingSheet) {
+                    Modifier
                         .fillMaxWidth()
-                        .pointerInput(hiddenHeight, halfHeight, fullHeight) {
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    isDraggingSheet = true
-                                    dragHeightDp = animatedSheetHeight
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val deltaDp = with(density) { (-dragAmount).toDp() }
-                                    dragHeightDp = (dragHeightDp + deltaDp).coerceIn(hiddenHeight, fullHeight)
-                                },
-                                onDragEnd = {
-                                    isDraggingSheet = false
-                                    val dHidden = kotlin.math.abs((dragHeightDp - hiddenHeight).value)
-                                    val dHalf = kotlin.math.abs((dragHeightDp - halfHeight).value)
-                                    val dFull = kotlin.math.abs((dragHeightDp - fullHeight).value)
-                                    sheetState = when {
-                                        dHidden <= dHalf && dHidden <= dFull -> PlaceSheetState.HIDDEN
-                                        dFull <= dHalf -> PlaceSheetState.FULL
-                                        else -> PlaceSheetState.HALF
-                                    }
-                                },
-                                onDragCancel = {
-                                    isDraggingSheet = false
-                                },
-                            )
-                        }
-                        .clickable(enabled = sheetState == PlaceSheetState.HIDDEN) {
-                            sheetState = PlaceSheetState.HALF
-                        }
-                        .padding(top = 8.dp, bottom = 6.dp, start = DatewiseDimens.ScreenMargin, end = 8.dp),
+                        .wrapContentHeight()
+                        .heightIn(min = hiddenHeight)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .height(currentCardHeight)
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .then(cardSizeModifier)
+                        .testTag("place_sliding_card"),
+                    shape = RoundedCornerShape(
+                        topStart = DatewiseDimens.SheetTopCorner,
+                        topEnd = DatewiseDimens.SheetTopCorner,
+                    ),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, semantic.cardBorder),
                 ) {
+                    Column(
+                        modifier = if (sheetState == PlaceSheetState.HIDDEN && !isDraggingSheet) {
+                            Modifier.fillMaxWidth()
+                        } else {
+                            Modifier.fillMaxSize()
+                        },
+                    ) {
+                        // Draggable header with handle + title + chosen place summary + open/minimise arrow
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerInput(hiddenHeight, halfHeight, fullHeight) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            isDraggingSheet = true
+                                            dragHeightDp = currentCardHeight
+                                        },
+                                        onVerticalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            val deltaDp = with(density) { (-dragAmount).toDp() }
+                                            dragHeightDp = (dragHeightDp + deltaDp).coerceIn(hiddenHeight, fullHeight)
+                                        },
+                                        onDragEnd = {
+                                            isDraggingSheet = false
+                                            val dHidden = kotlin.math.abs((dragHeightDp - hiddenHeight).value)
+                                            val dHalf = kotlin.math.abs((dragHeightDp - halfHeight).value)
+                                            val dFull = kotlin.math.abs((dragHeightDp - fullHeight).value)
+                                            val nextState = when {
+                                                dHidden <= dHalf && dHidden <= dFull -> PlaceSheetState.HIDDEN
+                                                dFull <= dHalf -> PlaceSheetState.FULL
+                                                else -> PlaceSheetState.HALF
+                                            }
+                                            sheetState = nextState
+                                            if (nextState == PlaceSheetState.HIDDEN) {
+                                                preImeSheetState = null
+                                                focusManager.clearFocus()
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            isDraggingSheet = false
+                                        },
+                                    )
+                                }
+                                .clickable(enabled = sheetState == PlaceSheetState.HIDDEN) {
+                                    sheetState = PlaceSheetState.HALF
+                                }
+                                .padding(top = 8.dp, bottom = 6.dp, start = DatewiseDimens.ScreenMargin, end = 8.dp),
+                        ) {
                     // Visible drag handle
                     Box(
                         modifier = Modifier
@@ -777,7 +876,11 @@ fun PlaceEditorScreen(
                                 }
                             } else {
                                 IconButton(
-                                    onClick = { sheetState = PlaceSheetState.HIDDEN },
+                                    onClick = {
+                                        preImeSheetState = null
+                                        sheetState = PlaceSheetState.HIDDEN
+                                        focusManager.clearFocus()
+                                    },
                                     modifier = Modifier.testTag("place_sheet_minimise_button"),
                                 ) {
                                     Icon(
@@ -798,7 +901,7 @@ fun PlaceEditorScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(formScrollState)
                             .padding(horizontal = DatewiseDimens.ScreenMargin, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
@@ -822,7 +925,9 @@ fun PlaceEditorScreen(
 
                         // Place name + Save to My places button
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bringIntoViewRequester(nameBringIntoView),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -835,6 +940,16 @@ fun PlaceEditorScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .onFocusEvent { state ->
+                                        if (state.isFocused) {
+                                            isCardFieldFocused = true
+                                            scope.launch {
+                                                nameBringIntoView.bringIntoView()
+                                                delay(220L)
+                                                nameBringIntoView.bringIntoView()
+                                            }
+                                        }
+                                    }
                                     .testTag("place_name_input"),
                             )
                             if (pinLat != null && pinLng != null) {
@@ -867,6 +982,17 @@ fun PlaceEditorScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .bringIntoViewRequester(noteBringIntoView)
+                                .onFocusEvent { state ->
+                                    if (state.isFocused) {
+                                        isCardFieldFocused = true
+                                        scope.launch {
+                                            noteBringIntoView.bringIntoView()
+                                            delay(220L)
+                                            noteBringIntoView.bringIntoView()
+                                        }
+                                    }
+                                }
                                 .testTag("place_note_input"),
                         )
 
@@ -877,9 +1003,10 @@ fun PlaceEditorScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = semantic.softText,
                             )
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 val triggerOptions = listOf(
                                     PlaceTrigger.ARRIVE to stringResource(R.string.place_trigger_arrive),
@@ -889,13 +1016,19 @@ fun PlaceEditorScreen(
                                     FilterChip(
                                         selected = trigger == option,
                                         onClick = { trigger = option },
-                                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                modifier = Modifier.padding(vertical = 4.dp),
+                                            )
+                                        },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = semantic.place.copy(alpha = 0.18f),
                                             selectedLabelColor = semantic.place,
                                         ),
                                         modifier = Modifier
-                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
                                             .testTag("place_trigger_${option.name.lowercase()}"),
                                     )
                                 }
@@ -1011,9 +1144,10 @@ fun PlaceEditorScreen(
                                                     false,
                                                 ).show()
                                             },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .height(48.dp),
+                                                .heightIn(min = 48.dp),
                                             shape = RoundedCornerShape(12.dp),
                                         ) {
                                             Text("From ${PlaceRuleEvaluator.formatHourMinute(startHour, startMinute)}")
@@ -1031,9 +1165,10 @@ fun PlaceEditorScreen(
                                                     false,
                                                 ).show()
                                             },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .height(48.dp),
+                                                .heightIn(min = 48.dp),
                                             shape = RoundedCornerShape(12.dp),
                                         ) {
                                             Text("To ${PlaceRuleEvaluator.formatHourMinute(endHour, endMinute)}")
@@ -1071,6 +1206,37 @@ fun PlaceEditorScreen(
                             }
                         }
 
+                        // Ring like an alarm switch (default on)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.alarm_ring_like_alarm),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(R.string.alarm_ring_like_alarm_sub),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = semantic.softText,
+                                )
+                            }
+                            Switch(
+                                checked = ringLikeAlarm,
+                                onCheckedChange = { ringLikeAlarm = it },
+                                modifier = Modifier.testTag("place_ring_like_alarm_switch"),
+                            )
+                        }
+
                         // Save Button
                         DatewisePrimaryButton(
                             text = stringResource(R.string.place_save_button),
@@ -1080,6 +1246,8 @@ fun PlaceEditorScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                     }
                 }
+            }
+        }
             }
         }
     }

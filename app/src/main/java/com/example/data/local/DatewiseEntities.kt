@@ -72,6 +72,7 @@ data class EventEntity(
     val reminderThirtyMins: Boolean = false,
     val reminderMorningOf: Boolean = true,
     val customReminderEpochMillis: Long? = null,
+    val ringLikeAlarm: Boolean = true,
     val deviceCalendarEventId: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
 ) {

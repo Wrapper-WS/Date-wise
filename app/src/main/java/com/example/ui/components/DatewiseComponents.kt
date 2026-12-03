@@ -16,8 +16,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -82,10 +85,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
@@ -145,9 +151,10 @@ fun DatewisePrimaryButton(
     Button(
         onClick = onClick,
         enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         modifier = modifier
             .fillMaxWidth()
-            .height(DatewiseDimens.ButtonHeight),
+            .heightIn(min = DatewiseDimens.ButtonHeight),
         shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
@@ -194,6 +201,43 @@ fun MeaningBadge(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = color,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+fun PhoneCalendarChip(
+    modifier: Modifier = Modifier,
+) {
+    val accent = DatewiseThemeTokens.semantic.busy
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = accent.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.CalendarToday,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = stringResource(R.string.from_phone_calendar),
+                style = MaterialTheme.typography.labelMedium,
+                color = accent,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -313,6 +357,8 @@ fun ExternalCalendarEventCard(
     modifier: Modifier = Modifier,
 ) {
     val semantic = DatewiseThemeTokens.semantic
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     val timeLabel = if (slot.allDay) {
         stringResource(R.string.all_day)
     } else {
@@ -321,13 +367,38 @@ fun ExternalCalendarEventCard(
 
     DatewiseCard(
         modifier = modifier.testTag("external_calendar_event_card"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        // 1. Small single-line "Phone calendar" chip at top, left aligned
+        PhoneCalendarChip(
+            modifier = Modifier.testTag("phone_calendar_chip"),
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // 2. Clock icon + time on one line that never wraps, even at largest font size
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val maxTimeWidthPx = with(density) { (maxWidth - 22.dp).toPx().coerceAtLeast(1f) }
+            val fittedTimeStyle = remember(timeLabel, maxTimeWidthPx, density.fontScale) {
+                val measuredPx = textMeasurer.measure(
+                    text = timeLabel,
+                    style = TimeTextStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                ).size.width.toFloat()
+                if (measuredPx <= maxTimeWidthPx) {
+                    TimeTextStyle
+                } else {
+                    val ratio = (maxTimeWidthPx / measuredPx).coerceIn(0.68f, 1f)
+                    val scaledSp = (TimeTextStyle.fontSize.value * ratio).coerceAtLeast(10f)
+                    TimeTextStyle.copy(
+                        fontSize = scaledSp.sp,
+                        lineHeight = (scaledSp * 1.35f).sp,
+                    )
+                }
+            }
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -339,17 +410,19 @@ fun ExternalCalendarEventCard(
                 )
                 Text(
                     text = timeLabel,
-                    style = TimeTextStyle,
+                    style = fittedTimeStyle,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
-            MeaningBadge(
-                label = stringResource(R.string.from_phone_calendar),
-                color = semantic.busy,
-                icon = Icons.Outlined.CalendarToday,
-            )
         }
-        Spacer(modifier = Modifier.height(10.dp))
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // 3. Event name (up to 2 lines)
         Text(
             text = slot.title,
             style = MaterialTheme.typography.titleMedium,
@@ -517,6 +590,7 @@ fun LocationPausedBanner(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClashBannerCard(
     result: ClashCheckResult,
@@ -549,28 +623,13 @@ fun ClashBannerCard(
         borderColor = accent.copy(alpha = 0.55f),
         containerColor = accent.copy(alpha = 0.10f),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             MeaningBadge(label = badgeText, color = accent, icon = icon)
             if (result.isFromPhoneCalendar) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CalendarToday,
-                        contentDescription = stringResource(R.string.cd_phone_calendar),
-                        tint = semantic.softText,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.from_phone_calendar),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = semantic.softText,
-                    )
-                }
+                PhoneCalendarChip()
             }
         }
         Spacer(modifier = Modifier.height(8.dp))

@@ -286,8 +286,11 @@ class PlaceGeofenceEngine(private val context: Context) {
         return best?.let { it.latitude to it.longitude }
     }
 
-    fun postPlaceNotification(reminder: PlaceReminderEntity) {
+    fun postPlaceNotification(reminder: PlaceReminderEntity, quiet: Boolean = false) {
         ensurePlaceNotificationChannel()
+        if (quiet) {
+            com.example.reminders.ReminderScheduler(context).ensureNotificationChannels()
+        }
         val notifId = PlaceReminderConstants.notificationIdFor(reminder.id)
         val title = when (reminder.placeTrigger) {
             PlaceTrigger.ARRIVE -> context.getString(R.string.place_notif_arrive, reminder.name)
@@ -330,11 +333,22 @@ class PlaceGeofenceEngine(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val builder = NotificationCompat.Builder(context, PlaceReminderConstants.CHANNEL_PLACE_REMINDERS)
+        val channelId = if (quiet) {
+            com.example.reminders.ReminderConstants.CHANNEL_QUIET_REMINDERS
+        } else {
+            PlaceReminderConstants.CHANNEL_PLACE_REMINDERS
+        }
+        val priority = if (quiet) {
+            NotificationCompat.PRIORITY_DEFAULT
+        } else {
+            NotificationCompat.PRIORITY_HIGH
+        }
+
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
             .setContentText(body)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(priority)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openPlacePi)

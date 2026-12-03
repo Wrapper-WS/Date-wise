@@ -1,14 +1,19 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.app.TimePickerDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,15 +30,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Check
@@ -42,6 +52,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
@@ -65,10 +76,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -78,11 +91,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.local.EventEntity
+import com.example.data.prefs.ReminderStyle
 import com.example.data.prefs.UserPreferences
 import com.example.domain.ScheduleExporter
 import com.example.places.PlaceRuleEvaluator
@@ -95,7 +111,7 @@ import com.example.ui.theme.DatewiseDimens
 import com.example.ui.theme.DatewiseThemeTokens
 import com.example.ui.theme.ThemeMode
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SettingsScreen(
     preferences: UserPreferences,
@@ -108,6 +124,14 @@ fun SettingsScreen(
     onSetSundayLookAhead: (Boolean) -> Unit,
     onSetTightGapMinutes: (Int) -> Unit,
     onTestReminder: () -> Unit,
+    onSetReminderStyle: (ReminderStyle) -> Unit = {},
+    onSetAlarmSound: (String, String) -> Unit = { _, _ -> },
+    onSetAlarmGradualVolume: (Boolean) -> Unit = {},
+    onSetAlarmVibrate: (Boolean) -> Unit = {},
+    onSetAlarmSnoozeMinutes: (Int) -> Unit = {},
+    onSetAlarmRingAgainIfMissed: (Boolean) -> Unit = {},
+    onTestAlarm: () -> Unit = {},
+    onOpenCheckReminders: () -> Unit = {},
     onSetCheckPhoneCalendar: (Boolean) -> Unit,
     onSetAddPhoneCalendar: (Boolean) -> Unit,
     writableCalendars: List<DeviceCalendarOption>,
@@ -131,6 +155,8 @@ fun SettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val semantic = DatewiseThemeTokens.semantic
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val readingKeyBringIntoView = remember { BringIntoViewRequester() }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showCalendarPicker by remember { mutableStateOf(false) }
     var exactAlarmsAllowed by remember { mutableStateOf(reminderScheduler.canScheduleExactAlarms()) }
@@ -165,9 +191,34 @@ fun SettingsScreen(
         onSetAddPhoneCalendar(granted)
     }
 
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            val resolvedTitle = if (pickedUri != null) {
+                runCatching {
+                    RingtoneManager.getRingtone(context, pickedUri)?.getTitle(context)
+                }.getOrNull().orEmpty()
+            } else {
+                ""
+            }
+            onSetAlarmSound(pickedUri?.toString().orEmpty(), resolvedTitle)
+        }
+    }
+
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .imePadding(),
         contentPadding = PaddingValues(
             start = DatewiseDimens.ScreenMargin,
             end = DatewiseDimens.ScreenMargin,
@@ -272,77 +323,189 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = readingKeyInput,
-                        onValueChange = { readingKeyInput = it },
-                        label = {
-                            Text(
-                                text = stringResource(R.string.settings_your_reading_key),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        },
-                        placeholder = {
-                            Text(
-                                text = maskedSavedReadingKey.ifEmpty {
-                                    stringResource(R.string.settings_key_placeholder)
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = semantic.softText,
-                            )
-                        },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            autoCorrectEnabled = false,
-                            imeAction = ImeAction.Done,
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                if (readingKeyInput.isNotBlank()) {
-                                    onSaveReadingKey(readingKeyInput)
-                                    readingKeyInput = ""
-                                }
-                            },
-                        ),
-                        shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("flyer_key_input"),
-                    )
+                val keyLabelText = stringResource(R.string.settings_your_reading_key)
+                val pasteButtonText = stringResource(R.string.paste_button)
+                val keyLabelStyle = MaterialTheme.typography.labelMedium
+                val pasteButtonStyle = MaterialTheme.typography.labelLarge
+                val keyMeasurer = rememberTextMeasurer()
+                val keyDensity = LocalDensity.current
 
-                    OutlinedButton(
-                        onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            val pasted = clipboard?.primaryClip
-                                ?.takeIf { it.itemCount > 0 }
-                                ?.getItemAt(0)
-                                ?.coerceToText(context)
-                                ?.toString()
-                                .orEmpty()
-                            if (pasted.isNotBlank()) {
-                                onSaveReadingKey(pasted)
-                                readingKeyInput = ""
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        modifier = Modifier
-                            .heightIn(min = 54.dp)
-                            .testTag("flyer_key_paste_button"),
-                        shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
-                        border = BorderStroke(1.dp, semantic.cardBorder),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.paste_button),
-                            style = MaterialTheme.typography.labelLarge,
+                val pasteFromClipboard: () -> Unit = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val pasted = clipboard?.primaryClip
+                        ?.takeIf { it.itemCount > 0 }
+                        ?.getItemAt(0)
+                        ?.coerceToText(context)
+                        ?.toString()
+                        .orEmpty()
+                    if (pasted.isNotBlank()) {
+                        onSaveReadingKey(pasted)
+                        readingKeyInput = ""
+                    }
+                }
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewRequester(readingKeyBringIntoView),
+                ) {
+                    val pasteWidthPx = remember(pasteButtonText, pasteButtonStyle) {
+                        keyMeasurer.measure(
+                            text = pasteButtonText,
+                            style = pasteButtonStyle,
                             maxLines = 1,
                             softWrap = false,
-                            textAlign = TextAlign.Center,
-                        )
+                        ).size.width
+                    }
+                    val labelWidthPx = remember(keyLabelText, keyLabelStyle) {
+                        keyMeasurer.measure(
+                            text = keyLabelText,
+                            style = keyLabelStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                        ).size.width
+                    }
+                    val totalRowPx = with(keyDensity) { maxWidth.toPx() }
+                    val chromePaddingPx = with(keyDensity) { (28.dp + 36.dp + 8.dp).toPx() }
+                    val fitsSideBySide = (pasteWidthPx + labelWidthPx + chromePaddingPx) <= totalRowPx
+
+                    val fieldFocusModifier = Modifier.onFocusEvent { focusState ->
+                        if (focusState.isFocused) {
+                            scope.launch {
+                                readingKeyBringIntoView.bringIntoView()
+                                delay(220L)
+                                listState.animateScrollToItem(2)
+                                readingKeyBringIntoView.bringIntoView()
+                            }
+                        }
+                    }
+
+                    if (fitsSideBySide) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = readingKeyInput,
+                                onValueChange = { readingKeyInput = it },
+                                label = {
+                                    Text(
+                                        text = keyLabelText,
+                                        style = keyLabelStyle,
+                                    )
+                                },
+                                placeholder = {
+                                    Text(
+                                        text = maskedSavedReadingKey.ifEmpty {
+                                            stringResource(R.string.settings_key_placeholder)
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = semantic.softText,
+                                    )
+                                },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        if (readingKeyInput.isNotBlank()) {
+                                            onSaveReadingKey(readingKeyInput)
+                                            readingKeyInput = ""
+                                        }
+                                    },
+                                ),
+                                shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(fieldFocusModifier)
+                                    .testTag("flyer_key_input"),
+                            )
+
+                            OutlinedButton(
+                                onClick = pasteFromClipboard,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 54.dp)
+                                    .testTag("flyer_key_paste_button"),
+                                shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                                border = BorderStroke(1.dp, semantic.cardBorder),
+                            ) {
+                                Text(
+                                    text = pasteButtonText,
+                                    style = pasteButtonStyle,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = readingKeyInput,
+                                onValueChange = { readingKeyInput = it },
+                                label = {
+                                    Text(
+                                        text = keyLabelText,
+                                        style = keyLabelStyle,
+                                    )
+                                },
+                                placeholder = {
+                                    Text(
+                                        text = maskedSavedReadingKey.ifEmpty {
+                                            stringResource(R.string.settings_key_placeholder)
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = semantic.softText,
+                                    )
+                                },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        if (readingKeyInput.isNotBlank()) {
+                                            onSaveReadingKey(readingKeyInput)
+                                            readingKeyInput = ""
+                                        }
+                                    },
+                                ),
+                                shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(fieldFocusModifier)
+                                    .testTag("flyer_key_input"),
+                            )
+
+                            OutlinedButton(
+                                onClick = pasteFromClipboard,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("flyer_key_paste_button"),
+                                shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                                border = BorderStroke(1.dp, semantic.cardBorder),
+                            ) {
+                                Text(
+                                    text = pasteButtonText,
+                                    style = pasteButtonStyle,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -634,6 +797,226 @@ fun SettingsScreen(
             }
         }
 
+        // 2b. Alarm style
+        item(key = "alarm_style_card") {
+            DatewiseCard {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Alarm,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_alarm_style_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = stringResource(R.string.settings_reminder_style_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = semantic.softText,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                val styleOptions = listOf(
+                    ReminderStyle.ALARM to stringResource(R.string.settings_style_alarm),
+                    ReminderStyle.LOUD_NOTIFICATION to stringResource(R.string.settings_style_loud),
+                    ReminderStyle.QUIET_NOTIFICATION to stringResource(R.string.settings_style_quiet),
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    styleOptions.forEach { (styleOption, label) ->
+                        val isSelected = preferences.reminderStyle == styleOption
+                        Surface(
+                            onClick = { onSetReminderStyle(styleOption) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                } else {
+                                    semantic.cardBorder
+                                },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_reminder_style_${styleOption.name.lowercase()}"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            val currentUri = preferences.alarmSoundUri
+                                .takeIf { it.isNotBlank() }
+                                ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                            val pickerIntent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                putExtra(
+                                    RingtoneManager.EXTRA_RINGTONE_TITLE,
+                                    context.getString(R.string.settings_alarm_sound_label),
+                                )
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, currentUri)
+                            }
+                            runCatching { ringtonePickerLauncher.launch(pickerIntent) }
+                        }
+                        .padding(horizontal = 4.dp, vertical = 8.dp)
+                        .testTag("settings_alarm_sound_row"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MusicNote,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column {
+                            Text(
+                                text = stringResource(R.string.settings_alarm_sound_label),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = preferences.alarmSoundName.ifBlank {
+                                    stringResource(R.string.settings_alarm_sound_default)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = semantic.softText,
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = semantic.softText,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_alarm_gradual),
+                    subtitle = "Rise to full volume over 10 seconds",
+                    checked = preferences.alarmGradualVolume,
+                    onCheckedChange = onSetAlarmGradualVolume,
+                    tag = "settings_alarm_gradual_switch",
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_alarm_vibrate),
+                    subtitle = "Vibrate while the alarm is ringing",
+                    checked = preferences.alarmVibrate,
+                    onCheckedChange = onSetAlarmVibrate,
+                    tag = "settings_alarm_vibrate_switch",
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = stringResource(R.string.settings_alarm_snooze_length),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = semantic.softText,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                SettingsOptionChipRow(
+                    options = listOf(5 to "5 min", 10 to "10 min", 15 to "15 min"),
+                    selectedValue = preferences.alarmSnoozeMinutes,
+                    onSelect = onSetAlarmSnoozeMinutes,
+                    tagPrefix = "settings_snooze_",
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+                SettingsToggleRow(
+                    title = stringResource(R.string.settings_alarm_ring_again),
+                    subtitle = stringResource(R.string.settings_alarm_ring_again_sub),
+                    checked = preferences.alarmRingAgainIfMissed,
+                    onCheckedChange = onSetAlarmRingAgainIfMissed,
+                    tag = "settings_alarm_ring_again_switch",
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                OutlinedButton(
+                    onClick = onTestAlarm,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("settings_test_alarm_button"),
+                    shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Alarm,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(R.string.alarm_test_button),
+                        style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+
         // 3. Summaries
         item(key = "summaries_card") {
             DatewiseCard {
@@ -761,12 +1144,12 @@ fun SettingsScreen(
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
-                    onClick = onTestReminder,
+                    onClick = onOpenCheckReminders,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
-                        .testTag("settings_test_reminder_button"),
+                        .testTag("settings_check_reminders_button"),
                     shape = RoundedCornerShape(DatewiseDimens.ButtonCorner),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
                 ) {

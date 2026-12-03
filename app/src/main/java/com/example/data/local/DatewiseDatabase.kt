@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.Flow
         PlaceReminderEntity::class,
         SavedPlaceEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class DatewiseDatabase : RoomDatabase() {
@@ -73,6 +73,13 @@ abstract class DatewiseDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE events ADD COLUMN ringLikeAlarm INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE place_reminders ADD COLUMN ringLikeAlarm INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         @Volatile
         private var instance: DatewiseDatabase? = null
 
@@ -83,7 +90,7 @@ abstract class DatewiseDatabase : RoomDatabase() {
                     DatewiseDatabase::class.java,
                     "datewise.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

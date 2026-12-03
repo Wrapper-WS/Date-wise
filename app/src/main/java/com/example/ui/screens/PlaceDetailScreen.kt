@@ -11,8 +11,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -80,7 +80,7 @@ fun PlaceDetailScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 title = {
@@ -134,7 +134,8 @@ fun PlaceDetailScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .navigationBarsPadding(),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -169,7 +170,8 @@ fun PlaceDetailScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .navigationBarsPadding(),
             contentPadding = PaddingValues(
                 start = DatewiseDimens.ScreenMargin,
                 end = DatewiseDimens.ScreenMargin,
@@ -229,6 +231,12 @@ fun PlaceDetailScreen(
                         icon = Icons.Outlined.Schedule,
                         label = "Hours",
                         value = PlaceRuleEvaluator.formatAllowedSchedulePlain(reminder),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    PlaceDetailRow(
+                        icon = Icons.Outlined.NotificationsActive,
+                        label = "Alert",
+                        value = if (reminder.ringLikeAlarm) "Alarm" else "Normal notification",
                     )
                     if (reminder.lastRangAt != null) {
                         Spacer(modifier = Modifier.height(10.dp))

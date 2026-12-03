@@ -1,15 +1,22 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -31,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -51,8 +59,13 @@ fun SearchScreen(
     onEventClick: (Long) -> Unit,
 ) {
     val semantic = DatewiseThemeTokens.semantic
+    val density = LocalDensity.current
     var query by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf<EventStatus?>(null) }
+
+    val imeBottom = WindowInsets.ime.getBottom(density)
+    val navBarBottom = WindowInsets.navigationBars.getBottom(density)
+    val useImePadding = imeBottom > navBarBottom
 
     val filtered = remember(events, query, statusFilter) {
         val q = query.trim().lowercase()
@@ -72,7 +85,7 @@ fun SearchScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 title = {
@@ -99,19 +112,25 @@ fun SearchScreen(
             )
         },
     ) { innerPadding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(
-                start = DatewiseDimens.ScreenMargin,
-                end = DatewiseDimens.ScreenMargin,
-                top = 8.dp,
-                bottom = 32.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(innerPadding)
+                .then(
+                    if (useImePadding) {
+                        Modifier.imePadding()
+                    } else {
+                        Modifier.navigationBarsPadding()
+                    },
+                ),
         ) {
-            item(key = "search_input") {
+            // Pinned search input + status chips at the top
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = DatewiseDimens.ScreenMargin, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -143,55 +162,100 @@ fun SearchScreen(
                         .fillMaxWidth()
                         .testTag("search_query_input"),
                 )
-            }
 
-            item(key = "status_filters") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     FilterChip(
                         selected = statusFilter == null,
                         onClick = { statusFilter = null },
-                        label = { Text("All", style = MaterialTheme.typography.labelMedium) },
+                        label = {
+                            Text(
+                                text = "All",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                     FilterChip(
                         selected = statusFilter == EventStatus.GOING,
                         onClick = { statusFilter = EventStatus.GOING },
-                        label = { Text(stringResource(R.string.status_going), style = MaterialTheme.typography.labelMedium) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.status_going),
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                     FilterChip(
                         selected = statusFilter == EventStatus.MAYBE,
                         onClick = { statusFilter = EventStatus.MAYBE },
-                        label = { Text(stringResource(R.string.status_maybe), style = MaterialTheme.typography.labelMedium) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.status_maybe),
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                     FilterChip(
                         selected = statusFilter == EventStatus.NOT_GOING,
                         onClick = { statusFilter = EventStatus.NOT_GOING },
-                        label = { Text(stringResource(R.string.status_not_going), style = MaterialTheme.typography.labelMedium) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.status_not_going),
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                 }
             }
 
-            if (filtered.isEmpty()) {
-                item(key = "no_matches") {
-                    DatewiseCard {
-                        Text(
-                            text = if (events.isEmpty()) {
-                                stringResource(R.string.empty_home)
-                            } else {
-                                "No matching events found."
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = semantic.softText,
+            // Scrollable results list underneath the pinned search box
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    start = DatewiseDimens.ScreenMargin,
+                    end = DatewiseDimens.ScreenMargin,
+                    top = 4.dp,
+                    bottom = 24.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (filtered.isEmpty()) {
+                    item(key = "no_matches") {
+                        DatewiseCard {
+                            Text(
+                                text = if (events.isEmpty()) {
+                                    stringResource(R.string.empty_home)
+                                } else {
+                                    "No matching events found."
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = semantic.softText,
+                            )
+                        }
+                    }
+                } else {
+                    items(filtered, key = { it.id }) { ev ->
+                        EventListCard(
+                            event = ev,
+                            hasClash = false,
+                            onClick = { onEventClick(ev.id) },
+                            showDate = true,
                         )
                     }
-                }
-            } else {
-                items(filtered, key = { it.id }) { ev ->
-                    EventListCard(
-                        event = ev,
-                        hasClash = false,
-                        onClick = { onEventClick(ev.id) },
-                        showDate = true,
-                    )
                 }
             }
         }
