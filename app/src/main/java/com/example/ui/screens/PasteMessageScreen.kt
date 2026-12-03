@@ -52,11 +52,14 @@ import com.example.ui.theme.DatewiseThemeTokens
 fun PasteMessageScreen(
     onBack: () -> Unit,
     onReadMessage: (String) -> Unit,
+    cooldownSeconds: Int = 0,
+    isReadingBusy: Boolean = false,
 ) {
     val semantic = DatewiseThemeTokens.semantic
     val clipboardManager = LocalClipboardManager.current
     var messageInput by remember { mutableStateOf("") }
     var clipboardEmptyHint by remember { mutableStateOf(false) }
+    var hasSubmitted by remember(isReadingBusy, cooldownSeconds) { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -188,13 +191,29 @@ fun PasteMessageScreen(
                     .testTag("paste_message_input"),
             )
 
+            if (cooldownSeconds > 0) {
+                Text(
+                    text = if (cooldownSeconds == 1) {
+                        stringResource(R.string.error_too_many_requests_countdown_one)
+                    } else {
+                        stringResource(R.string.error_too_many_requests_countdown, cooldownSeconds)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.headsUp,
+                    modifier = Modifier.testTag("paste_cooldown_message"),
+                )
+            }
+
             Spacer(modifier = Modifier.height(4.dp))
 
             DatewisePrimaryButton(
                 text = stringResource(R.string.read_message_button),
-                enabled = messageInput.isNotBlank(),
+                enabled = messageInput.isNotBlank() && !hasSubmitted && !isReadingBusy && cooldownSeconds <= 0,
                 onClick = {
-                    onReadMessage(messageInput.trim())
+                    if (!hasSubmitted && !isReadingBusy && cooldownSeconds <= 0) {
+                        hasSubmitted = true
+                        onReadMessage(messageInput.trim())
+                    }
                 },
                 modifier = Modifier.testTag("read_message_submit_button"),
             )

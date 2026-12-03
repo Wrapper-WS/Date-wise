@@ -94,15 +94,14 @@ class SecureKeyStore(context: Context) {
 
     fun getMaskedSavedKey(): String = SecureKeyMasker.maskKey(getSavedKey())
 
-    fun getSavedModelName(defaultModel: String): String {
-        val stored = prefs.getString(KEY_MODEL_NAME, null)?.trim().orEmpty()
-        return stored.ifEmpty { defaultModel }
+    fun getCooldownUntilEpochMs(): Long = prefs.getLong(KEY_COOLDOWN_UNTIL_MS, 0L)
+
+    fun saveCooldownUntilEpochMs(untilEpochMs: Long) {
+        prefs.edit().putLong(KEY_COOLDOWN_UNTIL_MS, untilEpochMs.coerceAtLeast(0L)).apply()
     }
 
-    fun saveModelName(modelName: String) {
-        val cleaned = modelName.trim().removePrefix("models/")
-        if (cleaned.isEmpty()) return
-        prefs.edit().putString(KEY_MODEL_NAME, cleaned).apply()
+    fun clearCooldown() {
+        prefs.edit().remove(KEY_COOLDOWN_UNTIL_MS).apply()
     }
 
     private fun getExistingSecretKey(): SecretKey? {
@@ -134,6 +133,6 @@ class SecureKeyStore(context: Context) {
         private const val GCM_TAG_BITS = 128
         private const val KEY_CIPHERTEXT = "rk_c"
         private const val KEY_IV = "rk_i"
-        private const val KEY_MODEL_NAME = "active_model_name"
+        private const val KEY_COOLDOWN_UNTIL_MS = "rate_limit_cooldown_until_ms"
     }
 }

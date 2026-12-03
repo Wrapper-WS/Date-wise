@@ -126,4 +126,37 @@ object DateTimeFormatting {
         val dt = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDateTime()
         return "${formatDate(dt.toLocalDate())} at ${formatTime(dt.toLocalTime())}"
     }
+
+    private val dayMonthFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+
+    private val whitespaceRegex = Regex("\\s+")
+
+    /**
+     * Formats a saved timestamp in plain words, e.g. "Saved today at 2:58 pm".
+     */
+    fun formatSavedAt(
+        millis: Long,
+        today: LocalDate = LocalDate.now(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val dt = Instant.ofEpochMilli(millis).atZone(zoneId).toLocalDateTime()
+        val savedDate = dt.toLocalDate()
+        val timeText = formatTime(dt.toLocalTime())
+        return when {
+            savedDate == today -> "Saved today at $timeText"
+            savedDate == today.minusDays(1) -> "Saved yesterday at $timeText"
+            savedDate.year == today.year -> "Saved ${savedDate.format(dayMonthFormatter)} at $timeText"
+            else -> "Saved ${savedDate.format(dayMonthFormatter)} ${savedDate.year} at $timeText"
+        }
+    }
+
+    /**
+     * Flattens a pasted message onto a single line (turning line breaks and repeated spaces into
+     * single spaces) while preserving emojis and symbols intact.
+     */
+    fun flattenMessagePreview(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw.replace(whitespaceRegex, " ").trim()
+    }
 }

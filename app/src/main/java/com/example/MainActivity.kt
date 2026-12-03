@@ -245,6 +245,11 @@ private fun DatewiseMainApp(
     val navigateToPlaceEditorTrigger by viewModel.navigateToPlaceEditorTrigger.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val readingState by viewModel.readingState.collectAsStateWithLifecycle()
+    val cooldownSeconds by viewModel.rateLimitCooldownSeconds.collectAsStateWithLifecycle()
+    val isReadingBusy by viewModel.isReadingBusy.collectAsStateWithLifecycle()
+    val isReadingAllWaiting by viewModel.isReadingAllWaiting.collectAsStateWithLifecycle()
+    val activeReadingWaitingId by viewModel.activeReadingWaitingId.collectAsStateWithLifecycle()
+    val waitingItemFailures by viewModel.waitingItemFailures.collectAsStateWithLifecycle()
     val maskedSavedReadingKey by viewModel.maskedSavedReadingKey.collectAsStateWithLifecycle()
     val keyCheckState by viewModel.keyCheckState.collectAsStateWithLifecycle()
     val checkSession by viewModel.checkSession.collectAsStateWithLifecycle()
@@ -421,12 +426,18 @@ private fun DatewiseMainApp(
                         tightGapMinutes = preferences.tightGapMinutes,
                         onEventClick = { id -> navController.navigate(Routes.eventDetail(id)) },
                         onWaitingItemClick = { item -> viewModel.openWaitingItem(item) },
+                        onReadAllWaiting = { viewModel.readAllWaitingItems() },
                         onManualEnterWaitingItem = { item -> viewModel.startManualEntryFromWaitingItem(item) },
                         onDeleteWaitingItem = { id -> viewModel.deleteWaitingItem(id) },
                         onOpenSearch = { navController.navigate(Routes.SEARCH) },
                         onOpenFreeDayChecker = { navController.navigate(Routes.FREE_DAY) },
                         showLocationPausedBanner = showLocationPausedBanner,
                         onOpenCheckPlaceReminders = { navController.navigate(Routes.CHECK_PLACE_REMINDERS) },
+                        cooldownSeconds = cooldownSeconds,
+                        isReadingBusy = isReadingBusy,
+                        isReadingAllWaiting = isReadingAllWaiting,
+                        activeReadingWaitingId = activeReadingWaitingId,
+                        waitingItemFailures = waitingItemFailures,
                     )
                 }
 
@@ -437,6 +448,8 @@ private fun DatewiseMainApp(
                             navController.popBackStack()
                             viewModel.readMessageText(text)
                         },
+                        cooldownSeconds = cooldownSeconds,
+                        isReadingBusy = isReadingBusy,
                     )
                 }
 
@@ -677,6 +690,8 @@ private fun DatewiseMainApp(
 
     ReadingStatusOverlay(
         state = readingState,
+        cooldownSeconds = cooldownSeconds,
+        isReadingBusy = isReadingBusy,
         onRetry = { flyerPath, messageText, waitingItemId ->
             if (flyerPath != null) {
                 viewModel.readFlyerFromPath(flyerPath, fromWaitingItemId = waitingItemId)

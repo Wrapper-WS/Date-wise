@@ -8,6 +8,11 @@ import com.example.data.prefs.SecureKeyStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,6 +31,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+import kotlin.math.ceil
 
 /**
  * Single central setting for event flyer and message reading over the Gemini API.
@@ -33,13 +39,16 @@ import java.util.concurrent.TimeUnit
  * Never uses Firebase.
  */
 object DatewiseAiConfig {
-    const val MODEL_NAME = "gemini-3.8-flash"
+    const val MODEL_NAME = "gemini-4-hydrogen"
+    const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
     const val MODELS_LIST_URL = "https://generativelanguage.googleapis.com/v1beta/models"
     const val TIMEZONE_ID = "Africa/Lagos"
     const val READ_TIMEOUT_MS = 30_000L
     const val KEY_CHECK_TIMEOUT_MS = 15_000L
     const val MAX_IMAGE_LONG_SIDE_PX = 1600
     const val MAX_OUTPUT_TOKENS = 8192
+    const val DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 60
+    const val WAITING_ITEM_GAP_MS = 6_000L
     const val LOG_TAG = "DatewiseReading"
 
     fun generateContentUrl(modelName: String = MODEL_NAME): String =
@@ -55,6 +64,54 @@ object DatewiseAiConfig {
         SecureKeyMasker.resolveEffectiveKey(savedPhoneKey, BuildConfig.GEMINI_API_KEY)
 }
 
+/**
+ * App-wide single queue and shared 429 cooldown coordinator.
+ * Ensures only one Gemini request runs at a time across ViewModel and background workers,
+ * and prevents any request from being sent while a rate-limit cooldown is active.
+ */
+object GeminiRequestCoordinator {
+    private val requestMutex = Mutex()
+    private val _cooldownUntilEpochMs = MutableStateFlow(0L)
+    val cooldownUntilEpochMs: StateFlow<Long> = _cooldownUntilEpochMs.asStateFlow()
+
+    fun initFromStore(keyStore: SecureKeyStore) {
+        val stored = keyStore.getCooldownUntilEpochMs()
+        val now = System.currentTimeMillis()
+        if (stored > now && stored > _cooldownUntilEpochMs.value) {
+            _cooldownUntilEpochMs.value = stored
+        } else if (stored in 1..now) {
+            keyStore.clearCooldown()
+        }
+    }
+
+    fun remainingCooldownSeconds(nowEpochMs: Long = System.currentTimeMillis()): Int {
+        val until = _cooldownUntilEpochMs.value
+        if (until <= nowEpochMs) return 0
+        return ceil((until - nowEpochMs) / 1000.0).toInt().coerceAtLeast(1)
+    }
+
+    fun recordRateLimitCooldown(
+        waitSeconds: Int,
+        keyStore: SecureKeyStore? = null,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): Long {
+        val clampedSeconds = waitSeconds.coerceIn(1, 3600)
+        val until = maxOf(_cooldownUntilEpochMs.value, nowEpochMs + clampedSeconds * 1000L)
+        _cooldownUntilEpochMs.value = until
+        keyStore?.saveCooldownUntilEpochMs(until)
+        return until
+    }
+
+    fun clearCooldown(keyStore: SecureKeyStore? = null) {
+        _cooldownUntilEpochMs.value = 0L
+        keyStore?.clearCooldown()
+    }
+
+    suspend fun <T> runSerialized(block: suspend () -> T): T = requestMutex.withLock {
+        block()
+    }
+}
+
 enum class ReadingStep(val label: String) {
     CHECKING_KEY("checking key"),
     READING_MESSAGE("reading a message"),
@@ -65,6 +122,7 @@ enum class ReadingFailureReason {
     KEY_REJECTED,
     MODEL_PROBLEM,
     TOO_MANY_REQUESTS,
+    NO_FREE_ALLOWANCE,
     GOOGLE_BUSY,
     NO_INTERNET,
     UNREADABLE_REPLY,
@@ -79,6 +137,7 @@ data class ReadingDiagnostics(
     val step: String,
     val responseCode: String,
     val googleErrorWord: String = "",
+    val googleErrorMessage: String = "",
     val modelName: String = "",
     val timestamp: String = currentTimestamp(),
 ) {
@@ -87,6 +146,9 @@ data class ReadingDiagnostics(
         append("\nCode: ").append(responseCode)
         if (googleErrorWord.isNotBlank()) {
             append("\nError: ").append(googleErrorWord)
+        }
+        if (googleErrorMessage.isNotBlank()) {
+            append("\nReason: ").append(googleErrorMessage)
         }
         if (modelName.isNotBlank()) {
             append("\nModel: ").append(modelName)
@@ -99,6 +161,9 @@ data class ReadingDiagnostics(
         append(" code=").append(responseCode)
         if (googleErrorWord.isNotBlank()) {
             append(" error=").append(googleErrorWord)
+        }
+        if (googleErrorMessage.isNotBlank()) {
+            append(" reason=").append(googleErrorMessage)
         }
         if (modelName.isNotBlank()) {
             append(" model=").append(modelName)
@@ -117,121 +182,32 @@ data class ReadingDiagnostics(
     }
 }
 
-internal data class GoogleErrorInfo(
+data class GoogleErrorInfo(
     val shortErrorWord: String = "",
     val rawMessage: String = "",
+    val quotaDetails: String = "",
+    val retryDelaySeconds: Int? = null,
+    val safeReasonText: String = "",
 )
 
 /**
- * Pure-Kotlin helper for parsing Google's error JSON, classifying failures,
- * and choosing the newest stable Flash model from GET /v1beta/models.
+ * Pure-Kotlin helper for parsing Google's error JSON, extracting retry delays,
+ * identifying zero-allowance/billing limits, and classifying HTTP failures.
  */
-object GeminiModelSelector {
-    private val NON_TEXT_KEYWORDS = listOf(
-        "image",
-        "tts",
-        "live",
-        "audio",
-        "embedding",
-        "robotics",
-        "omni",
+object GeminiErrorParser {
+    private val ERROR_TOKEN_REGEX = Regex("""^[A-Z0-9_]{2,48}$""")
+    private val API_KEY_PATTERN = Regex("""AIza[0-9A-Za-z_\-]{10,}""")
+    private val DURATION_MIN_SEC_REGEX = Regex("""^(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$""", RegexOption.IGNORE_CASE)
+    private val RETRY_IN_MESSAGE_REGEX = Regex(
+        """retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ZERO_LIMIT_REGEX = Regex(
+        """\blimit\s*(?::|=|\bis\b)\s*0\b""",
+        RegexOption.IGNORE_CASE,
     )
 
-    private val VERSION_REGEX = Regex("""gemini-(\d+)(?:\.(\d+))?(?:\.(\d+))?""", RegexOption.IGNORE_CASE)
-    private val ERROR_TOKEN_REGEX = Regex("""^[A-Z0-9_]{2,48}$""")
-
-    /**
-     * Picks the newest stable Flash model that supports generateContent.
-     * Skips names containing image, tts, live, audio, embedding, robotics, omni, or preview
-     * unless nothing else exists.
-     */
-    fun selectBestFlashModel(
-        modelsResponseJson: String,
-        excludeModel: String? = null,
-    ): String? {
-        val excluded = excludeModel?.trim()?.removePrefix("models/")?.lowercase().orEmpty()
-        val candidates = runCatching {
-            val root = JSONObject(modelsResponseJson)
-            val arr = root.optJSONArray("models") ?: return null
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val shortName = obj.optString("name", "")
-                        .trim()
-                        .removePrefix("models/")
-                    if (shortName.isEmpty()) continue
-                    val lower = shortName.lowercase()
-                    if (!lower.startsWith("gemini-") || !lower.contains("flash")) continue
-                    if (excluded.isNotEmpty() && lower == excluded) continue
-                    val methods = obj.optJSONArray("supportedGenerationMethods") ?: continue
-                    var supportsGenerate = false
-                    for (j in 0 until methods.length()) {
-                        if (methods.optString(j) == "generateContent") {
-                            supportsGenerate = true
-                            break
-                        }
-                    }
-                    if (supportsGenerate) {
-                        add(shortName)
-                    }
-                }
-            }
-        }.getOrDefault(emptyList())
-
-        if (candidates.isEmpty()) return null
-
-        val tier1Stable = candidates.filter { name ->
-            val lower = name.lowercase()
-            NON_TEXT_KEYWORDS.none { lower.contains(it) } && !lower.contains("preview")
-        }
-        if (tier1Stable.isNotEmpty()) {
-            return tier1Stable.sortedWith(modelPriorityComparator).first()
-        }
-
-        val tier2Preview = candidates.filter { name ->
-            val lower = name.lowercase()
-            NON_TEXT_KEYWORDS.none { lower.contains(it) }
-        }
-        if (tier2Preview.isNotEmpty()) {
-            return tier2Preview.sortedWith(modelPriorityComparator).first()
-        }
-
-        return candidates.sortedWith(modelPriorityComparator).first()
-    }
-
-    private val modelPriorityComparator = Comparator<String> { a, b ->
-        val va = parseVersionTuple(a)
-        val vb = parseVersionTuple(b)
-        if (va.major != vb.major) return@Comparator vb.major.compareTo(va.major)
-        if (va.minor != vb.minor) return@Comparator vb.minor.compareTo(va.minor)
-        if (va.patch != vb.patch) return@Comparator vb.patch.compareTo(va.patch)
-
-        val aLower = a.lowercase()
-        val bLower = b.lowercase()
-        val aIsLite = aLower.contains("lite")
-        val bIsLite = bLower.contains("lite")
-        if (aIsLite != bIsLite) return@Comparator if (aIsLite) 1 else -1
-
-        val aIsExp = aLower.contains("exp") || aLower.contains("preview")
-        val bIsExp = bLower.contains("exp") || bLower.contains("preview")
-        if (aIsExp != bIsExp) return@Comparator if (aIsExp) 1 else -1
-
-        // Prefer shorter canonical alias (e.g. gemini-3.8-flash over gemini-3.8-flash-001)
-        if (a.length != b.length) return@Comparator a.length.compareTo(b.length)
-        b.compareTo(a)
-    }
-
-    private data class VersionTuple(val major: Int, val minor: Int, val patch: Int)
-
-    private fun parseVersionTuple(name: String): VersionTuple {
-        val match = VERSION_REGEX.find(name) ?: return VersionTuple(0, 0, 0)
-        val major = match.groupValues.getOrNull(1)?.toIntOrNull() ?: 0
-        val minor = match.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
-        val patch = match.groupValues.getOrNull(3)?.toIntOrNull() ?: 0
-        return VersionTuple(major, minor, patch)
-    }
-
-    internal fun parseGoogleError(rawBody: String): GoogleErrorInfo {
+    fun parseGoogleError(rawBody: String, apiKeyToScrub: String = ""): GoogleErrorInfo {
         if (rawBody.isBlank()) return GoogleErrorInfo()
         return runCatching {
             val root = JSONObject(rawBody)
@@ -240,28 +216,181 @@ object GeminiModelSelector {
             val message = err.optString("message", "").trim()
 
             var detailReason = ""
+            var parsedRetryDelay: Int? = null
+            val quotaBits = mutableListOf<String>()
+
             val details = err.optJSONArray("details")
             if (details != null) {
                 for (i in 0 until details.length()) {
                     val item = details.optJSONObject(i) ?: continue
                     val reason = item.optString("reason", "").trim()
-                    if (reason.isNotEmpty() && ERROR_TOKEN_REGEX.matches(reason)) {
+                    if (detailReason.isEmpty() && reason.isNotEmpty() && ERROR_TOKEN_REGEX.matches(reason)) {
                         detailReason = reason
-                        break
+                    }
+
+                    if (parsedRetryDelay == null && item.has("retryDelay")) {
+                        parsedRetryDelay = parseRetryDelayField(item)
+                    }
+
+                    val violations = item.optJSONArray("violations")
+                    if (violations != null) {
+                        for (v in 0 until violations.length()) {
+                            val violation = violations.optJSONObject(v) ?: continue
+                            val metric = violation.optString("quotaMetric", "").trim()
+                            val quotaId = violation.optString("quotaId", "").trim()
+                            val description = violation.optString("description", "").trim()
+                            val quotaValue = violation.optString("quotaValue", "").trim()
+                            if (quotaId.isNotEmpty()) quotaBits.add(quotaId)
+                            if (metric.isNotEmpty()) quotaBits.add(metric)
+                            if (quotaValue.isNotEmpty()) quotaBits.add("limit: $quotaValue")
+                            if (description.isNotEmpty()) quotaBits.add(description)
+                        }
+                    }
+
+                    val metadata = item.optJSONObject("metadata")
+                    if (metadata != null) {
+                        val quotaLimitValue = metadata.optString("quota_limit_value", "").trim()
+                        val quotaLimit = metadata.optString("quota_limit", "").trim()
+                        if (quotaLimit.isNotEmpty()) quotaBits.add(quotaLimit)
+                        if (quotaLimitValue.isNotEmpty()) quotaBits.add("limit: $quotaLimitValue")
                     }
                 }
             }
 
             val token = when {
-                detailReason.isNotEmpty() -> detailReason
                 status.isNotEmpty() && ERROR_TOKEN_REGEX.matches(status) -> status
+                detailReason.isNotEmpty() -> detailReason
                 else -> ""
             }
-            GoogleErrorInfo(shortErrorWord = token, rawMessage = message)
+            val quotaSummary = quotaBits.distinct().joinToString("; ")
+            val combinedReason = buildSafeReasonText(
+                rawMessage = message,
+                quotaSummary = quotaSummary,
+                apiKeyToScrub = apiKeyToScrub,
+            )
+
+            GoogleErrorInfo(
+                shortErrorWord = token,
+                rawMessage = message,
+                quotaDetails = quotaSummary,
+                retryDelaySeconds = parsedRetryDelay,
+                safeReasonText = combinedReason,
+            )
         }.getOrDefault(GoogleErrorInfo())
     }
 
-    internal fun isKeyRejectedError(httpCode: Int, info: GoogleErrorInfo): Boolean {
+    private fun parseRetryDelayField(detailObj: JSONObject): Int? {
+        val raw = detailObj.opt("retryDelay") ?: return null
+        return when (raw) {
+            is String -> parseDurationSeconds(raw)
+            is Number -> ceil(raw.toDouble()).toInt().takeIf { it > 0 }
+            is JSONObject -> {
+                val secs = raw.optDouble("seconds", 0.0)
+                val nanos = raw.optDouble("nanos", 0.0)
+                val total = secs + (nanos / 1_000_000_000.0)
+                ceil(total).toInt().takeIf { it > 0 }
+            }
+            else -> null
+        }
+    }
+
+    internal fun parseDurationSeconds(raw: String): Int? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        trimmed.toDoubleOrNull()?.let { numeric ->
+            return ceil(numeric).toInt().takeIf { it > 0 }
+        }
+        val match = DURATION_MIN_SEC_REGEX.matchEntire(trimmed) ?: return null
+        val mins = match.groupValues.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+        val secs = match.groupValues.getOrNull(2)?.toDoubleOrNull() ?: 0.0
+        val total = mins * 60.0 + secs
+        return ceil(total).toInt().takeIf { it > 0 }
+    }
+
+    /**
+     * Reads Google's suggested wait time from Retry-After header, JSON retryDelay,
+     * or the error message text. Falls back to 60 seconds.
+     */
+    fun parseRetryAfterSeconds(
+        retryAfterHeader: String?,
+        info: GoogleErrorInfo,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): Int {
+        val headerSeconds = parseRetryAfterHeader(retryAfterHeader, nowEpochMs)
+        if (headerSeconds != null && headerSeconds > 0) {
+            return headerSeconds.coerceIn(1, 3600)
+        }
+        val bodyDelay = info.retryDelaySeconds
+        if (bodyDelay != null && bodyDelay > 0) {
+            return bodyDelay.coerceIn(1, 3600)
+        }
+        val msgMatch = RETRY_IN_MESSAGE_REGEX.find(info.rawMessage)
+        val msgSecs = msgMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        if (msgSecs != null && msgSecs > 0.0) {
+            return ceil(msgSecs).toInt().coerceIn(1, 3600)
+        }
+        return DatewiseAiConfig.DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS
+    }
+
+    private fun parseRetryAfterHeader(headerValue: String?, nowEpochMs: Long): Int? {
+        val trimmed = headerValue?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        trimmed.toDoubleOrNull()?.let { numeric ->
+            return ceil(numeric).toInt().takeIf { it > 0 }
+        }
+        return runCatching {
+            val targetMs = ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant()
+                .toEpochMilli()
+            val diffMs = targetMs - nowEpochMs
+            if (diffMs > 0L) ceil(diffMs / 1000.0).toInt() else null
+        }.getOrNull()
+    }
+
+    private fun buildSafeReasonText(
+        rawMessage: String,
+        quotaSummary: String,
+        apiKeyToScrub: String,
+    ): String {
+        val base = buildString {
+            if (rawMessage.isNotBlank()) {
+                append(rawMessage.trim())
+            }
+            if (quotaSummary.isNotBlank() && !rawMessage.contains(quotaSummary, ignoreCase = true)) {
+                if (isNotEmpty()) append(" | ")
+                append(quotaSummary)
+            }
+        }
+        if (base.isBlank()) return ""
+        var scrubbed = base
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .replace(Regex("\\s+"), " ")
+            .replace(API_KEY_PATTERN, "[redacted]")
+        if (apiKeyToScrub.isNotBlank()) {
+            scrubbed = scrubbed.replace(apiKeyToScrub, "[redacted]")
+        }
+        return scrubbed.trim().take(280)
+    }
+
+    fun isZeroAllowanceOrBillingError(info: GoogleErrorInfo): Boolean {
+        val combined = "${info.rawMessage} ${info.quotaDetails}".lowercase()
+        if (combined.isBlank()) return false
+        if (ZERO_LIMIT_REGEX.containsMatchIn(combined)) return true
+        return combined.contains("0 requests") ||
+            combined.contains("enable billing") ||
+            combined.contains("billing account") ||
+            combined.contains("billing is required") ||
+            combined.contains("billing not enabled") ||
+            combined.contains("requires billing") ||
+            combined.contains("paid tier") ||
+            combined.contains("check your plan and billing") ||
+            combined.contains("free tier is not available") ||
+            combined.contains("not available in the free tier") ||
+            combined.contains("no free tier")
+    }
+
+    fun isKeyRejectedError(httpCode: Int, info: GoogleErrorInfo): Boolean {
         if (httpCode == 401 || httpCode == 403) return true
         val tokenUpper = info.shortErrorWord.uppercase()
         if (tokenUpper.contains("API_KEY") || tokenUpper == "UNAUTHENTICATED" || tokenUpper == "PERMISSION_DENIED") {
@@ -276,7 +405,7 @@ object GeminiModelSelector {
             )
     }
 
-    internal fun isModelUnavailableError(httpCode: Int, info: GoogleErrorInfo): Boolean {
+    fun isModelUnavailableError(httpCode: Int, info: GoogleErrorInfo): Boolean {
         if (httpCode == 404) return true
         if (info.shortErrorWord.equals("NOT_FOUND", ignoreCase = true)) return true
         val msgLower = info.rawMessage.lowercase()
@@ -290,18 +419,23 @@ object GeminiModelSelector {
         return mentionsModel && isUnavailable
     }
 
-    internal fun shouldRetryWithSimplerRequest(httpCode: Int, info: GoogleErrorInfo): Boolean {
+    fun shouldRetryWithoutThinkingOrSchema(httpCode: Int, info: GoogleErrorInfo): Boolean {
         if (httpCode != 400) return false
         if (isKeyRejectedError(httpCode, info)) return false
         if (isModelUnavailableError(httpCode, info)) return false
         return true
     }
 
-    internal fun classifyHttpFailure(httpCode: Int, info: GoogleErrorInfo): ReadingFailureReason = when {
+    fun classifyHttpFailure(httpCode: Int, info: GoogleErrorInfo): ReadingFailureReason = when {
         isKeyRejectedError(httpCode, info) -> ReadingFailureReason.KEY_REJECTED
         isModelUnavailableError(httpCode, info) -> ReadingFailureReason.MODEL_PROBLEM
-        httpCode == 429 || info.shortErrorWord.equals("RESOURCE_EXHAUSTED", ignoreCase = true) ->
-            ReadingFailureReason.TOO_MANY_REQUESTS
+        httpCode == 429 || info.shortErrorWord.equals("RESOURCE_EXHAUSTED", ignoreCase = true) -> {
+            if (isZeroAllowanceOrBillingError(info)) {
+                ReadingFailureReason.NO_FREE_ALLOWANCE
+            } else {
+                ReadingFailureReason.TOO_MANY_REQUESTS
+            }
+        }
         httpCode in listOf(500, 502, 503, 504) ||
             info.shortErrorWord.equals("UNAVAILABLE", ignoreCase = true) ||
             info.shortErrorWord.equals("INTERNAL", ignoreCase = true) ->
@@ -464,7 +598,6 @@ data class ExtractedEventDraft(
                                 )
                         }
                         root.has("title") || root.has("start_date") -> {
-                            // Lenient fallback if the model returned a single event object directly
                             JSONArray().put(root)
                         }
                         else -> {
@@ -582,6 +715,7 @@ sealed interface ExtractionResult {
     data class Failure(
         val reason: ReadingFailureReason,
         val diagnostics: ReadingDiagnostics,
+        val retryAfterSeconds: Int? = null,
     ) : ExtractionResult
 }
 
@@ -605,8 +739,9 @@ interface FlyerReaderRepository {
 /**
  * Direct HTTPS Gemini API reader sending the active key in the x-goog-api-key header.
  * Priority: saved key on this phone -> BuildConfig.GEMINI_API_KEY -> none.
- * Supports key verification via GET /v1beta/models, automatic Flash model discovery on 404/unsupported,
- * thinking-level minimization, automatic simpler-JSON fallback on 400, and safe diagnostics logging.
+ * Defaults to gemini-4-hydrogen with single allowed fallback gemini-3.5-flash-lite if unavailable.
+ * Runs all requests through GeminiRequestCoordinator so only one request executes at a time,
+ * never retries automatically on 429, and respects Google's Retry-After / retryDelay cooldown.
  */
 class GeminiApiFlyerReaderRepository(
     private val imageStore: FlyerImageStore,
@@ -629,7 +764,6 @@ class GeminiApiFlyerReaderRepository(
         val apiKey = DatewiseAiConfig.resolvedApiKey(keyStore.getSavedKey())
         if (apiKey.isEmpty()) return ExtractionResult.NotConfigured
 
-        val activeModel = keyStore.getSavedModelName(DatewiseAiConfig.MODEL_NAME)
         val jpegBytes = imageStore.prepareResizedJpeg(
             flyerPath = flyerPath,
             maxSidePx = DatewiseAiConfig.MAX_IMAGE_LONG_SIDE_PX,
@@ -637,7 +771,7 @@ class GeminiApiFlyerReaderRepository(
             val diag = ReadingDiagnostics(
                 step = ReadingStep.READING_FLYER.label,
                 responseCode = "image_error",
-                modelName = activeModel,
+                modelName = DatewiseAiConfig.MODEL_NAME,
             )
             logDiagnostics(diag)
             return ExtractionResult.Failure(ReadingFailureReason.UNREADABLE_REPLY, diag)
@@ -661,7 +795,7 @@ class GeminiApiFlyerReaderRepository(
             )
         }
 
-        return executeGeminiRequestWithRecovery(
+        return executeGeminiRequestSerialized(
             apiKey = apiKey,
             userParts = parts,
             step = ReadingStep.READING_FLYER,
@@ -677,7 +811,7 @@ class GeminiApiFlyerReaderRepository(
                 ReadingDiagnostics(
                     step = ReadingStep.READING_MESSAGE.label,
                     responseCode = "empty",
-                    modelName = keyStore.getSavedModelName(DatewiseAiConfig.MODEL_NAME),
+                    modelName = DatewiseAiConfig.MODEL_NAME,
                 ),
             )
         }
@@ -694,7 +828,7 @@ class GeminiApiFlyerReaderRepository(
             )
         }
 
-        return executeGeminiRequestWithRecovery(
+        return executeGeminiRequestSerialized(
             apiKey = apiKey,
             userParts = parts,
             step = ReadingStep.READING_MESSAGE,
@@ -705,7 +839,7 @@ class GeminiApiFlyerReaderRepository(
 
     /**
      * Tests ONLY the API key by listing available models (GET /v1beta/models).
-     * Does not depend on any specific model name.
+     * Serialized through GeminiRequestCoordinator so it never overlaps with a reading request.
      */
     override suspend fun testApiKey(apiKey: String): KeyCheckResult {
         val cleaned = SecureKeyMasker.cleanKey(apiKey)
@@ -718,201 +852,217 @@ class GeminiApiFlyerReaderRepository(
             return KeyCheckResult.Rejected(diag)
         }
 
-        return withContext(Dispatchers.IO) {
-            try {
-                withTimeout(DatewiseAiConfig.KEY_CHECK_TIMEOUT_MS) {
-                    val request = Request.Builder()
-                        .url(DatewiseAiConfig.MODELS_LIST_URL)
-                        .header("x-goog-api-key", cleaned)
-                        .get()
-                        .build()
+        return GeminiRequestCoordinator.runSerialized {
+            withContext(Dispatchers.IO) {
+                try {
+                    withTimeout(DatewiseAiConfig.KEY_CHECK_TIMEOUT_MS) {
+                        val request = Request.Builder()
+                            .url(DatewiseAiConfig.MODELS_LIST_URL)
+                            .header("x-goog-api-key", cleaned)
+                            .get()
+                            .build()
 
-                    client.newCall(request).execute().use { response ->
-                        val rawBody = response.body?.string().orEmpty()
-                        if (response.isSuccessful) {
-                            KeyCheckResult.Valid
-                        } else {
-                            val errInfo = GeminiModelSelector.parseGoogleError(rawBody)
-                            val diag = ReadingDiagnostics(
-                                step = ReadingStep.CHECKING_KEY.label,
-                                responseCode = response.code.toString(),
-                                googleErrorWord = errInfo.shortErrorWord,
-                            )
-                            logDiagnostics(diag)
-                            when {
-                                GeminiModelSelector.isKeyRejectedError(response.code, errInfo) ->
-                                    KeyCheckResult.Rejected(diag)
-                                response.code == 429 || errInfo.shortErrorWord.equals("RESOURCE_EXHAUSTED", ignoreCase = true) ->
-                                    KeyCheckResult.TemporaryError(ReadingFailureReason.TOO_MANY_REQUESTS, diag)
-                                response.code in listOf(500, 502, 503, 504) ||
-                                    errInfo.shortErrorWord.equals("UNAVAILABLE", ignoreCase = true) ->
-                                    KeyCheckResult.TemporaryError(ReadingFailureReason.GOOGLE_BUSY, diag)
-                                else ->
-                                    KeyCheckResult.Rejected(diag)
+                        client.newCall(request).execute().use { response ->
+                            val rawBody = response.body?.string().orEmpty()
+                            if (response.isSuccessful) {
+                                KeyCheckResult.Valid
+                            } else {
+                                val errInfo = GeminiErrorParser.parseGoogleError(rawBody, cleaned)
+                                val is429 = response.code == 429 ||
+                                    errInfo.shortErrorWord.equals("RESOURCE_EXHAUSTED", ignoreCase = true)
+                                val diag = ReadingDiagnostics(
+                                    step = ReadingStep.CHECKING_KEY.label,
+                                    responseCode = response.code.toString(),
+                                    googleErrorWord = errInfo.shortErrorWord,
+                                    googleErrorMessage = if (is429) errInfo.safeReasonText else "",
+                                )
+                                logDiagnostics(diag)
+                                when {
+                                    GeminiErrorParser.isKeyRejectedError(response.code, errInfo) ->
+                                        KeyCheckResult.Rejected(diag)
+                                    is429 -> {
+                                        val waitSeconds = GeminiErrorParser.parseRetryAfterSeconds(
+                                            retryAfterHeader = response.header("Retry-After"),
+                                            info = errInfo,
+                                        )
+                                        GeminiRequestCoordinator.recordRateLimitCooldown(waitSeconds, keyStore)
+                                        val reason = if (GeminiErrorParser.isZeroAllowanceOrBillingError(errInfo)) {
+                                            ReadingFailureReason.NO_FREE_ALLOWANCE
+                                        } else {
+                                            ReadingFailureReason.TOO_MANY_REQUESTS
+                                        }
+                                        KeyCheckResult.TemporaryError(reason, diag)
+                                    }
+                                    response.code in listOf(500, 502, 503, 504) ||
+                                        errInfo.shortErrorWord.equals("UNAVAILABLE", ignoreCase = true) ->
+                                        KeyCheckResult.TemporaryError(ReadingFailureReason.GOOGLE_BUSY, diag)
+                                    else ->
+                                        KeyCheckResult.Rejected(diag)
+                                }
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    if (e !is TimeoutCancellationException) throw e
+                    val diag = ReadingDiagnostics(
+                        step = ReadingStep.CHECKING_KEY.label,
+                        responseCode = "timeout",
+                    )
+                    logDiagnostics(diag)
+                    KeyCheckResult.Offline(diag)
+                } catch (_: SocketTimeoutException) {
+                    val diag = ReadingDiagnostics(
+                        step = ReadingStep.CHECKING_KEY.label,
+                        responseCode = "timeout",
+                    )
+                    logDiagnostics(diag)
+                    KeyCheckResult.Offline(diag)
+                } catch (_: UnknownHostException) {
+                    val diag = ReadingDiagnostics(
+                        step = ReadingStep.CHECKING_KEY.label,
+                        responseCode = "offline",
+                    )
+                    logDiagnostics(diag)
+                    KeyCheckResult.Offline(diag)
+                } catch (_: ConnectException) {
+                    val diag = ReadingDiagnostics(
+                        step = ReadingStep.CHECKING_KEY.label,
+                        responseCode = "offline",
+                    )
+                    logDiagnostics(diag)
+                    KeyCheckResult.Offline(diag)
+                } catch (_: NoRouteToHostException) {
+                    val diag = ReadingDiagnostics(
+                        step = ReadingStep.CHECKING_KEY.label,
+                        responseCode = "offline",
+                    )
+                    logDiagnostics(diag)
+                    KeyCheckResult.Offline(diag)
+                } catch (_: IOException) {
+                    val diag = ReadingDiagnostics(
+                        step = ReadingStep.CHECKING_KEY.label,
+                        responseCode = "network_error",
+                    )
+                    logDiagnostics(diag)
+                    KeyCheckResult.Offline(diag)
+                } catch (_: Exception) {
+                    val diag = ReadingDiagnostics(
+                        step = ReadingStep.CHECKING_KEY.label,
+                        responseCode = "error",
+                    )
+                    logDiagnostics(diag)
+                    KeyCheckResult.Rejected(diag)
                 }
-            } catch (e: CancellationException) {
-                if (e !is TimeoutCancellationException) throw e
-                val diag = ReadingDiagnostics(
-                    step = ReadingStep.CHECKING_KEY.label,
-                    responseCode = "timeout",
-                )
-                logDiagnostics(diag)
-                KeyCheckResult.Offline(diag)
-            } catch (_: SocketTimeoutException) {
-                val diag = ReadingDiagnostics(
-                    step = ReadingStep.CHECKING_KEY.label,
-                    responseCode = "timeout",
-                )
-                logDiagnostics(diag)
-                KeyCheckResult.Offline(diag)
-            } catch (_: UnknownHostException) {
-                val diag = ReadingDiagnostics(
-                    step = ReadingStep.CHECKING_KEY.label,
-                    responseCode = "offline",
-                )
-                logDiagnostics(diag)
-                KeyCheckResult.Offline(diag)
-            } catch (_: ConnectException) {
-                val diag = ReadingDiagnostics(
-                    step = ReadingStep.CHECKING_KEY.label,
-                    responseCode = "offline",
-                )
-                logDiagnostics(diag)
-                KeyCheckResult.Offline(diag)
-            } catch (_: NoRouteToHostException) {
-                val diag = ReadingDiagnostics(
-                    step = ReadingStep.CHECKING_KEY.label,
-                    responseCode = "offline",
-                )
-                logDiagnostics(diag)
-                KeyCheckResult.Offline(diag)
-            } catch (_: IOException) {
-                val diag = ReadingDiagnostics(
-                    step = ReadingStep.CHECKING_KEY.label,
-                    responseCode = "network_error",
-                )
-                logDiagnostics(diag)
-                KeyCheckResult.Offline(diag)
-            } catch (_: Exception) {
-                val diag = ReadingDiagnostics(
-                    step = ReadingStep.CHECKING_KEY.label,
-                    responseCode = "error",
-                )
-                logDiagnostics(diag)
-                KeyCheckResult.Rejected(diag)
             }
         }
     }
 
-    private suspend fun executeGeminiRequestWithRecovery(
+    private suspend fun executeGeminiRequestSerialized(
         apiKey: String,
         userParts: JSONArray,
         step: ReadingStep,
         flyerPath: String?,
         sourceMessage: String?,
-    ): ExtractionResult {
-        val currentModel = keyStore.getSavedModelName(DatewiseAiConfig.MODEL_NAME)
+    ): ExtractionResult = GeminiRequestCoordinator.runSerialized {
+        GeminiRequestCoordinator.initFromStore(keyStore)
+        val remainingCooldown = GeminiRequestCoordinator.remainingCooldownSeconds()
+        if (remainingCooldown > 0) {
+            val diag = ReadingDiagnostics(
+                step = step.label,
+                responseCode = "429",
+                googleErrorWord = "COOLDOWN_ACTIVE",
+                modelName = DatewiseAiConfig.MODEL_NAME,
+            )
+            logDiagnostics(diag)
+            return@runSerialized ExtractionResult.Failure(
+                reason = ReadingFailureReason.TOO_MANY_REQUESTS,
+                diagnostics = diag,
+                retryAfterSeconds = remainingCooldown,
+            )
+        }
 
-        var attempt = runSingleGenerateAttempt(
+        // 1. Primary model: gemini-4-hydrogen
+        var outcome = runModelWithSingle400Retry(
             apiKey = apiKey,
-            modelName = currentModel,
+            modelName = DatewiseAiConfig.MODEL_NAME,
             userParts = userParts,
             step = step,
             flyerPath = flyerPath,
             sourceMessage = sourceMessage,
-            simpleMode = false,
         )
 
-        // 1. If the model is not found or not allowed, discover the newest stable Flash model and retry once
-        if (attempt is SingleAttemptOutcome.ModelUnavailable) {
-            val discoveredModel = discoverAndSaveNewestFlashModel(
+        // 2. If primary model is not found or not allowed for this key, try gemini-3.5-flash-lite once.
+        if (outcome is SingleAttemptOutcome.ModelUnavailable) {
+            outcome = runModelWithSingle400Retry(
                 apiKey = apiKey,
-                failedModel = currentModel,
-            )
-            if (discoveredModel != null && discoveredModel != currentModel) {
-                attempt = runSingleGenerateAttempt(
-                    apiKey = apiKey,
-                    modelName = discoveredModel,
-                    userParts = userParts,
-                    step = step,
-                    flyerPath = flyerPath,
-                    sourceMessage = sourceMessage,
-                    simpleMode = false,
-                )
-            }
-        }
-
-        // 2. If rejected with HTTP 400 due to schema or thinking settings, retry once with a simpler JSON request
-        if (attempt is SingleAttemptOutcome.RetrySimpler) {
-            attempt = runSingleGenerateAttempt(
-                apiKey = apiKey,
-                modelName = attempt.modelName,
+                modelName = DatewiseAiConfig.FALLBACK_MODEL_NAME,
                 userParts = userParts,
                 step = step,
                 flyerPath = flyerPath,
                 sourceMessage = sourceMessage,
-                simpleMode = true,
             )
         }
 
-        return when (attempt) {
+        when (outcome) {
             is SingleAttemptOutcome.Done -> {
-                if (attempt.result is ExtractionResult.Failure) {
-                    logDiagnostics(attempt.result.diagnostics)
-                } else if (attempt.result is ExtractionResult.NothingFound) {
-                    attempt.result.diagnostics?.let { logDiagnostics(it) }
+                if (outcome.result is ExtractionResult.Failure) {
+                    logDiagnostics(outcome.result.diagnostics)
+                } else if (outcome.result is ExtractionResult.NothingFound) {
+                    outcome.result.diagnostics?.let { logDiagnostics(it) }
                 }
-                attempt.result
+                outcome.result
             }
             is SingleAttemptOutcome.ModelUnavailable -> {
-                logDiagnostics(attempt.diagnostics)
-                ExtractionResult.Failure(ReadingFailureReason.MODEL_PROBLEM, attempt.diagnostics)
+                logDiagnostics(outcome.diagnostics)
+                ExtractionResult.Failure(ReadingFailureReason.MODEL_PROBLEM, outcome.diagnostics)
             }
-            is SingleAttemptOutcome.RetrySimpler -> {
-                logDiagnostics(attempt.diagnostics)
-                ExtractionResult.Failure(ReadingFailureReason.UNREADABLE_REPLY, attempt.diagnostics)
+            is SingleAttemptOutcome.RetryWithoutThinkingOrSchema -> {
+                logDiagnostics(outcome.diagnostics)
+                ExtractionResult.Failure(ReadingFailureReason.UNREADABLE_REPLY, outcome.diagnostics)
             }
         }
+    }
+
+    /**
+     * Runs a single request for [modelName] with thinkingLevel="low".
+     * If Google rejects the thinking/schema setting with HTTP 400, retries ONCE without it.
+     * Never retries on 429 or any other error.
+     */
+    private suspend fun runModelWithSingle400Retry(
+        apiKey: String,
+        modelName: String,
+        userParts: JSONArray,
+        step: ReadingStep,
+        flyerPath: String?,
+        sourceMessage: String?,
+    ): SingleAttemptOutcome {
+        val first = runSingleGenerateAttempt(
+            apiKey = apiKey,
+            modelName = modelName,
+            userParts = userParts,
+            step = step,
+            flyerPath = flyerPath,
+            sourceMessage = sourceMessage,
+            includeThinkingAndSchema = true,
+        )
+        if (first is SingleAttemptOutcome.RetryWithoutThinkingOrSchema) {
+            return runSingleGenerateAttempt(
+                apiKey = apiKey,
+                modelName = modelName,
+                userParts = userParts,
+                step = step,
+                flyerPath = flyerPath,
+                sourceMessage = sourceMessage,
+                includeThinkingAndSchema = false,
+            )
+        }
+        return first
     }
 
     private sealed interface SingleAttemptOutcome {
         data class Done(val result: ExtractionResult) : SingleAttemptOutcome
         data class ModelUnavailable(val diagnostics: ReadingDiagnostics) : SingleAttemptOutcome
-        data class RetrySimpler(
-            val modelName: String,
-            val diagnostics: ReadingDiagnostics,
-        ) : SingleAttemptOutcome
-    }
-
-    private suspend fun discoverAndSaveNewestFlashModel(
-        apiKey: String,
-        failedModel: String,
-    ): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            withTimeout(DatewiseAiConfig.KEY_CHECK_TIMEOUT_MS) {
-                val request = Request.Builder()
-                    .url(DatewiseAiConfig.MODELS_LIST_URL)
-                    .header("x-goog-api-key", apiKey)
-                    .get()
-                    .build()
-
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@withTimeout null
-                    val body = response.body?.string().orEmpty()
-                    val selected = GeminiModelSelector.selectBestFlashModel(
-                        modelsResponseJson = body,
-                        excludeModel = failedModel,
-                    )
-                    if (selected != null) {
-                        keyStore.saveModelName(selected)
-                    }
-                    selected
-                }
-            }
-        }.getOrNull()
+        data class RetryWithoutThinkingOrSchema(val diagnostics: ReadingDiagnostics) : SingleAttemptOutcome
     }
 
     private suspend fun runSingleGenerateAttempt(
@@ -922,7 +1072,7 @@ class GeminiApiFlyerReaderRepository(
         step: ReadingStep,
         flyerPath: String?,
         sourceMessage: String?,
-        simpleMode: Boolean,
+        includeThinkingAndSchema: Boolean,
     ): SingleAttemptOutcome = withContext(Dispatchers.IO) {
         try {
             withTimeout(DatewiseAiConfig.READ_TIMEOUT_MS) {
@@ -930,8 +1080,7 @@ class GeminiApiFlyerReaderRepository(
                 val bodyJson = buildGenerateRequestBody(
                     todayIso = today,
                     userParts = userParts,
-                    modelName = modelName,
-                    simpleMode = simpleMode,
+                    includeThinkingAndSchema = includeThinkingAndSchema,
                 )
 
                 val request = Request.Builder()
@@ -944,20 +1093,39 @@ class GeminiApiFlyerReaderRepository(
                 client.newCall(request).execute().use { response ->
                     val rawBody = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
-                        val errInfo = GeminiModelSelector.parseGoogleError(rawBody)
+                        val errInfo = GeminiErrorParser.parseGoogleError(rawBody, apiKey)
+                        val isRateLimit = response.code == 429 ||
+                            errInfo.shortErrorWord.equals("RESOURCE_EXHAUSTED", ignoreCase = true)
                         val diag = ReadingDiagnostics(
                             step = step.label,
                             responseCode = response.code.toString(),
                             googleErrorWord = errInfo.shortErrorWord,
+                            googleErrorMessage = if (isRateLimit) errInfo.safeReasonText else "",
                             modelName = modelName,
                         )
                         return@withTimeout when {
-                            GeminiModelSelector.isModelUnavailableError(response.code, errInfo) ->
+                            GeminiErrorParser.isModelUnavailableError(response.code, errInfo) ->
                                 SingleAttemptOutcome.ModelUnavailable(diag)
-                            !simpleMode && GeminiModelSelector.shouldRetryWithSimplerRequest(response.code, errInfo) ->
-                                SingleAttemptOutcome.RetrySimpler(modelName, diag)
+                            includeThinkingAndSchema &&
+                                GeminiErrorParser.shouldRetryWithoutThinkingOrSchema(response.code, errInfo) ->
+                                SingleAttemptOutcome.RetryWithoutThinkingOrSchema(diag)
+                            isRateLimit -> {
+                                val waitSeconds = GeminiErrorParser.parseRetryAfterSeconds(
+                                    retryAfterHeader = response.header("Retry-After"),
+                                    info = errInfo,
+                                )
+                                GeminiRequestCoordinator.recordRateLimitCooldown(waitSeconds, keyStore)
+                                val reason = GeminiErrorParser.classifyHttpFailure(response.code, errInfo)
+                                SingleAttemptOutcome.Done(
+                                    ExtractionResult.Failure(
+                                        reason = reason,
+                                        diagnostics = diag,
+                                        retryAfterSeconds = waitSeconds,
+                                    ),
+                                )
+                            }
                             else -> {
-                                val reason = GeminiModelSelector.classifyHttpFailure(response.code, errInfo)
+                                val reason = GeminiErrorParser.classifyHttpFailure(response.code, errInfo)
                                 SingleAttemptOutcome.Done(ExtractionResult.Failure(reason, diag))
                             }
                         }
@@ -1071,13 +1239,12 @@ class GeminiApiFlyerReaderRepository(
         fun buildGenerateRequestBody(
             todayIso: String,
             userParts: JSONArray,
-            modelName: String,
-            simpleMode: Boolean,
+            includeThinkingAndSchema: Boolean = true,
         ): JSONObject {
-            val systemText = if (simpleMode) {
-                buildSystemInstruction(todayIso) + "\n\n" + SIMPLE_JSON_FORMAT_INSTRUCTIONS
-            } else {
+            val systemText = if (includeThinkingAndSchema) {
                 buildSystemInstruction(todayIso)
+            } else {
+                buildSystemInstruction(todayIso) + "\n\n" + SIMPLE_JSON_FORMAT_INSTRUCTIONS
             }
 
             val generationConfig = JSONObject()
@@ -1085,11 +1252,12 @@ class GeminiApiFlyerReaderRepository(
                 .put("maxOutputTokens", DatewiseAiConfig.MAX_OUTPUT_TOKENS)
                 .put("responseMimeType", "application/json")
 
-            if (!simpleMode) {
+            if (includeThinkingAndSchema) {
                 generationConfig.put("responseSchema", buildResponseSchema())
-                buildLowestThinkingConfig(modelName)?.let { thinking ->
-                    generationConfig.put("thinkingConfig", thinking)
-                }
+                generationConfig.put(
+                    "thinkingConfig",
+                    JSONObject().put("thinkingLevel", "low"),
+                )
             }
 
             return JSONObject().apply {
@@ -1109,19 +1277,6 @@ class GeminiApiFlyerReaderRepository(
                     ),
                 )
                 put("generationConfig", generationConfig)
-            }
-        }
-
-        /**
-         * Sets thinking to the lowest level for speed on thinking-capable Flash models.
-         */
-        fun buildLowestThinkingConfig(modelName: String): JSONObject? {
-            val lower = modelName.lowercase()
-            if (!lower.contains("flash")) return null
-            return if (lower.startsWith("gemini-3") || lower.startsWith("gemini-4")) {
-                JSONObject().put("thinkingLevel", "MINIMAL")
-            } else {
-                JSONObject().put("thinkingBudget", 0)
             }
         }
 

@@ -51,6 +51,9 @@
     <string name="error_key_rejected">Google did not accept your key. Check it in Settings.</string>
     <string name="error_model_changed">The reading service has changed. Please update Datewise.</string>
     <string name="error_too_many_requests">Too many requests right now. Wait a minute and try again.</string>
+    <string name="error_too_many_requests_countdown">Too many requests right now. You can try again in %1$d seconds.</string>
+    <string name="error_too_many_requests_countdown_one">Too many requests right now. You can try again in 1 second.</string>
+    <string name="error_no_free_allowance">This key has no free allowance for reading right now. Try again later or create a new key.</string>
     <string name="error_google_busy">Google is busy right now. Try again in a moment.</string>
     <string name="error_no_internet">No internet right now. Try again when you are online.</string>
     <string name="error_bad_reply">We got an answer but could not understand it. Try again.</string>
@@ -93,6 +96,29 @@
     <string name="waiting_card_plural">%1$d waiting to be read</string>
     <string name="ready_notice_singular">1 flyer is ready to check.</string>
     <string name="ready_notice_plural">%1$d flyers are ready to check.</string>
+    <string name="waiting_read_all">Read all</string>
+    <string name="waiting_reading_all">Reading...</string>
+    <string name="waiting_event_flyer">Event flyer</string>
+    <string name="waiting_status_waiting">Waiting to be read</string>
+    <string name="waiting_status_ready">Ready to check</string>
+    <string name="waiting_status_reading">Reading now...</string>
+    <string name="waiting_action_read_now">Read now</string>
+    <string name="waiting_action_check">Check</string>
+    <string name="waiting_action_type_it">Type it</string>
+    <string name="waiting_show_all">Show all</string>
+    <string name="waiting_remove_confirm_title">Remove this from the waiting list?</string>
+    <string name="waiting_action_remove">Remove</string>
+    <string name="waiting_error_rate_limit_countdown">Too many requests. Try again in %1$d seconds.</string>
+    <string name="waiting_error_rate_limit_countdown_one">Too many requests. Try again in 1 second.</string>
+    <string name="waiting_error_rate_limit">Too many requests. Try again.</string>
+    <string name="waiting_error_no_allowance">No free allowance right now.</string>
+    <string name="waiting_error_key_rejected">Google did not accept your key.</string>
+    <string name="waiting_error_model_changed">Reading service changed. Please update.</string>
+    <string name="waiting_error_google_busy">Google is busy right now. Try again.</string>
+    <string name="waiting_error_no_internet">No internet right now.</string>
+    <string name="waiting_error_bad_reply">Could not understand the reply. Try again.</string>
+    <string name="waiting_error_nothing_found">No event found in this.</string>
+    <string name="waiting_error_not_set_up">Flyer reading is not set up yet.</string>
 
     <!-- Reminders & Awake (Approved Wording) -->
     <string name="reminder_day_before">The day before at 6:00 pm</string>

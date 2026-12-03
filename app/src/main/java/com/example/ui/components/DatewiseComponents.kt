@@ -860,6 +860,8 @@ fun ZoomableFlyerDialog(
 @Composable
 fun ReadingStatusOverlay(
     state: ReadingUiState,
+    cooldownSeconds: Int = 0,
+    isReadingBusy: Boolean = false,
     onRetry: (flyerPath: String?, messageText: String?, waitingItemId: Long?) -> Unit,
     onSetItUp: () -> Unit = {},
     onTypeYourself: () -> Unit,
@@ -954,15 +956,48 @@ fun ReadingStatusOverlay(
         }
         is ReadingUiState.Error -> {
             val context = androidx.compose.ui.platform.LocalContext.current
-            var copied by androidx.compose.runtime.remember(state) { androidx.compose.runtime.mutableStateOf(false) }
+            var copied by remember(state) { mutableStateOf(false) }
+            var retryTapped by remember(state, isReadingBusy, cooldownSeconds) { mutableStateOf(false) }
+
+            val liveMessage = when {
+                state.isZeroAllowance -> stringResource(R.string.error_no_free_allowance)
+                state.isRateLimited && cooldownSeconds > 0 -> {
+                    if (cooldownSeconds == 1) {
+                        stringResource(R.string.error_too_many_requests_countdown_one)
+                    } else {
+                        stringResource(R.string.error_too_many_requests_countdown, cooldownSeconds)
+                    }
+                }
+                state.isRateLimited -> stringResource(R.string.error_too_many_requests)
+                else -> state.message
+            }
+            val secondaryCooldownLine = if (state.isZeroAllowance && cooldownSeconds > 0) {
+                if (cooldownSeconds == 1) {
+                    stringResource(R.string.error_too_many_requests_countdown_one)
+                } else {
+                    stringResource(R.string.error_too_many_requests_countdown, cooldownSeconds)
+                }
+            } else {
+                null
+            }
+            val retryEnabled = !retryTapped && !isReadingBusy && cooldownSeconds <= 0
 
             Dialog(onDismissRequest = onDismiss) {
                 DatewiseCard {
                     Text(
-                        text = state.message,
+                        text = liveMessage,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("reading_error_message"),
                     )
+                    if (secondaryCooldownLine != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = secondaryCooldownLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DatewiseThemeTokens.semantic.softText,
+                        )
+                    }
                     if (!state.diagnosticsText.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         TextButton(
@@ -975,7 +1010,7 @@ fun ReadingStatusOverlay(
                                 copied = true
                                 onDetailsCopied()
                             },
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("reading_copy_details_button"),
@@ -1006,8 +1041,12 @@ fun ReadingStatusOverlay(
                     } else if (state.retryFlyerPath != null || state.retryMessageText != null) {
                         DatewisePrimaryButton(
                             text = stringResource(R.string.action_try_again),
+                            enabled = retryEnabled,
                             onClick = {
-                                onRetry(state.retryFlyerPath, state.retryMessageText, state.fromWaitingItemId)
+                                if (!retryTapped && !isReadingBusy && cooldownSeconds <= 0) {
+                                    retryTapped = true
+                                    onRetry(state.retryFlyerPath, state.retryMessageText, state.fromWaitingItemId)
+                                }
                             },
                             modifier = Modifier.testTag("reading_retry_button"),
                         )
