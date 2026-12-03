@@ -61,18 +61,29 @@ import com.example.ui.components.DatewiseBottomBar
 import com.example.ui.components.MainTab
 import com.example.ui.components.PlaceRemindLaterDialog
 import com.example.ui.components.ReadingStatusOverlay
+import com.example.ui.screens.AboutDatewiseSettingsScreen
 import com.example.ui.screens.AddEventSheet
+import com.example.ui.screens.AlarmStyleSettingsScreen
+import com.example.ui.screens.AppearanceSettingsScreen
 import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.CheckDetailsScreen
 import com.example.ui.screens.CheckPlaceRemindersScreen
 import com.example.ui.screens.CheckRemindersScreen
+import com.example.ui.screens.DailySummariesSettingsScreen
+import com.example.ui.screens.DefaultRemindersSettingsScreen
 import com.example.ui.screens.EventDetailScreen
+import com.example.ui.screens.FlyerReadingSettingsScreen
 import com.example.ui.screens.FreeDayCheckerScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.KeepRemindersOnTimeScreen
 import com.example.ui.screens.PasteMessageScreen
+import com.example.ui.screens.PhoneCalendarSettingsScreen
 import com.example.ui.screens.PlaceDetailScreen
 import com.example.ui.screens.PlaceEditorScreen
+import com.example.ui.screens.PlaceRemindersSettingsScreen
 import com.example.ui.screens.PlacesScreen
+import com.example.ui.screens.PrivacyAndDataSettingsScreen
+import com.example.ui.screens.ScheduleWarningsSettingsScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WelcomeSetupScreen
@@ -95,6 +106,32 @@ private object Routes {
     const val PLACE_DETAIL = "place_detail/{placeId}"
     const val CHECK_PLACE_REMINDERS = "check_place_reminders"
     const val CHECK_REMINDERS = "check_reminders"
+    const val SETTINGS_APPEARANCE = "settings/appearance"
+    const val SETTINGS_FLYER_READING = "settings/flyer_reading"
+    const val SETTINGS_DEFAULT_REMINDERS = "settings/default_reminders"
+    const val SETTINGS_ALARM_STYLE = "settings/alarm_style"
+    const val SETTINGS_KEEP_ON_TIME = "settings/keep_on_time"
+    const val SETTINGS_DAILY_SUMMARIES = "settings/daily_summaries"
+    const val SETTINGS_SCHEDULE_WARNINGS = "settings/schedule_warnings"
+    const val SETTINGS_PHONE_CALENDAR = "settings/phone_calendar"
+    const val SETTINGS_PLACE_REMINDERS = "settings/place_reminders"
+    const val SETTINGS_PRIVACY_DATA = "settings/privacy_data"
+    const val SETTINGS_ABOUT = "settings/about"
+
+    val SETTINGS_SUB_ROUTES = setOf(
+        SETTINGS_APPEARANCE,
+        SETTINGS_FLYER_READING,
+        SETTINGS_DEFAULT_REMINDERS,
+        SETTINGS_ALARM_STYLE,
+        SETTINGS_KEEP_ON_TIME,
+        SETTINGS_DAILY_SUMMARIES,
+        SETTINGS_SCHEDULE_WARNINGS,
+        SETTINGS_PHONE_CALENDAR,
+        SETTINGS_PLACE_REMINDERS,
+        SETTINGS_PRIVACY_DATA,
+        SETTINGS_ABOUT,
+        CHECK_REMINDERS,
+    )
 
     fun eventDetail(id: Long) = "event_detail/$id"
     fun placeDetail(id: Long) = "place_detail/$id"
@@ -285,7 +322,6 @@ private fun DatewiseMainApp(
 
     var showAddSheet by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    var focusFlyerReadingTrigger by remember { mutableStateOf(0) }
 
     // Zero-permission Android Photo Picker
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -372,15 +408,21 @@ private fun DatewiseMainApp(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: Routes.HOME
-    val showBottomBar = currentRoute in setOf(Routes.HOME, Routes.CALENDAR, Routes.PLACES, Routes.SETTINGS)
+    val isSettingsSubScreen = currentRoute in Routes.SETTINGS_SUB_ROUTES
+    val showBottomBar = currentRoute in setOf(
+        Routes.HOME,
+        Routes.CALENDAR,
+        Routes.PLACES,
+        Routes.SETTINGS,
+    ) || isSettingsSubScreen
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val bottomBarVisible = showBottomBar && !isImeVisible
 
-    val currentTab = when (currentRoute) {
-        Routes.CALENDAR -> MainTab.CALENDAR
-        Routes.PLACES -> MainTab.PLACES
-        Routes.SETTINGS -> MainTab.SETTINGS
+    val currentTab = when {
+        currentRoute == Routes.CALENDAR -> MainTab.CALENDAR
+        currentRoute == Routes.PLACES -> MainTab.PLACES
+        currentRoute == Routes.SETTINGS || isSettingsSubScreen -> MainTab.SETTINGS
         else -> MainTab.HOME
     }
 
@@ -409,7 +451,16 @@ private fun DatewiseMainApp(
                             MainTab.PLACES -> Routes.PLACES
                             MainTab.SETTINGS -> Routes.SETTINGS
                         }
-                        if (currentRoute != target) {
+                        if (tab == MainTab.SETTINGS && isSettingsSubScreen) {
+                            val popped = navController.popBackStack(Routes.SETTINGS, inclusive = false)
+                            if (!popped) {
+                                navController.navigate(Routes.SETTINGS) {
+                                    popUpTo(Routes.HOME) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
+                        } else if (currentRoute != target) {
                             navController.navigate(target) {
                                 popUpTo(Routes.HOME) { saveState = true }
                                 launchSingleTop = true
@@ -498,13 +549,53 @@ private fun DatewiseMainApp(
                         preferences = preferences,
                         events = events,
                         reminderScheduler = viewModel.reminderScheduler,
-                        phoneCalendarBridge = viewModel.phoneCalendarBridge,
+                        placeReadiness = placeReadiness,
+                        placeRemindersSupported = viewModel.placeRemindersSupported,
+                        maskedSavedReadingKey = maskedSavedReadingKey,
+                        onOpenAppearance = { navController.navigate(Routes.SETTINGS_APPEARANCE) },
+                        onOpenFlyerReading = { navController.navigate(Routes.SETTINGS_FLYER_READING) },
+                        onOpenDefaultReminders = { navController.navigate(Routes.SETTINGS_DEFAULT_REMINDERS) },
+                        onOpenAlarmStyle = { navController.navigate(Routes.SETTINGS_ALARM_STYLE) },
+                        onOpenKeepOnTime = { navController.navigate(Routes.SETTINGS_KEEP_ON_TIME) },
+                        onOpenDailySummaries = { navController.navigate(Routes.SETTINGS_DAILY_SUMMARIES) },
+                        onOpenScheduleWarnings = { navController.navigate(Routes.SETTINGS_SCHEDULE_WARNINGS) },
+                        onOpenPhoneCalendar = { navController.navigate(Routes.SETTINGS_PHONE_CALENDAR) },
+                        onOpenPlaceReminders = { navController.navigate(Routes.SETTINGS_PLACE_REMINDERS) },
+                        onOpenPrivacyAndData = { navController.navigate(Routes.SETTINGS_PRIVACY_DATA) },
+                        onOpenAbout = { navController.navigate(Routes.SETTINGS_ABOUT) },
+                    )
+                }
+
+                composable(Routes.SETTINGS_APPEARANCE) {
+                    AppearanceSettingsScreen(
+                        preferences = preferences,
                         onSetThemeMode = viewModel::setThemeMode,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable(Routes.SETTINGS_FLYER_READING) {
+                    FlyerReadingSettingsScreen(
+                        maskedSavedReadingKey = maskedSavedReadingKey,
+                        keyCheckState = keyCheckState,
+                        onSaveReadingKey = viewModel::saveReadingKey,
+                        onCheckReadingKey = viewModel::checkReadingKey,
+                        onRemoveReadingKey = viewModel::removeReadingKey,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable(Routes.SETTINGS_DEFAULT_REMINDERS) {
+                    DefaultRemindersSettingsScreen(
+                        preferences = preferences,
                         onSetDefaultReminders = viewModel::setDefaultReminders,
-                        onSetMorningSummary = viewModel::setMorningSummaryEnabled,
-                        onSetSundayLookAhead = viewModel::setSundayLookAheadEnabled,
-                        onSetTightGapMinutes = viewModel::setTightGapMinutes,
-                        onTestReminder = viewModel::triggerTestReminder,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable(Routes.SETTINGS_ALARM_STYLE) {
+                    AlarmStyleSettingsScreen(
+                        preferences = preferences,
                         onSetReminderStyle = viewModel::setReminderStyle,
                         onSetAlarmSound = viewModel::setAlarmSound,
                         onSetAlarmGradualVolume = viewModel::setAlarmGradualVolume,
@@ -512,24 +603,70 @@ private fun DatewiseMainApp(
                         onSetAlarmSnoozeMinutes = viewModel::setAlarmSnoozeMinutes,
                         onSetAlarmRingAgainIfMissed = viewModel::setAlarmRingAgainIfMissed,
                         onTestAlarm = viewModel::triggerTestAlarm,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable(Routes.SETTINGS_KEEP_ON_TIME) {
+                    KeepRemindersOnTimeScreen(
+                        reminderScheduler = viewModel.reminderScheduler,
                         onOpenCheckReminders = { navController.navigate(Routes.CHECK_REMINDERS) },
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable(Routes.SETTINGS_DAILY_SUMMARIES) {
+                    DailySummariesSettingsScreen(
+                        preferences = preferences,
+                        onSetMorningSummary = viewModel::setMorningSummaryEnabled,
+                        onSetSundayLookAhead = viewModel::setSundayLookAheadEnabled,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable(Routes.SETTINGS_SCHEDULE_WARNINGS) {
+                    ScheduleWarningsSettingsScreen(
+                        preferences = preferences,
+                        onSetTightGapMinutes = viewModel::setTightGapMinutes,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable(Routes.SETTINGS_PHONE_CALENDAR) {
+                    PhoneCalendarSettingsScreen(
+                        preferences = preferences,
+                        phoneCalendarBridge = viewModel.phoneCalendarBridge,
+                        writableCalendars = writableCalendars,
                         onSetCheckPhoneCalendar = viewModel::setCheckPhoneCalendarForClashes,
                         onSetAddPhoneCalendar = viewModel::setAddEventsToPhoneCalendar,
-                        writableCalendars = writableCalendars,
                         onSelectPhoneCalendar = viewModel::setSelectedPhoneCalendar,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable(Routes.SETTINGS_PLACE_REMINDERS) {
+                    PlaceRemindersSettingsScreen(
+                        preferences = preferences,
                         placeRemindersSupported = viewModel.placeRemindersSupported,
                         onSetPlaceRemindersEnabled = viewModel::setPlaceRemindersEnabled,
                         onSetPlaceDefaultRadius = viewModel::setPlaceDefaultRadius,
                         onSetPlaceCooldownHours = viewModel::setPlaceCooldownHours,
                         onSetPlaceQuietHours = viewModel::setPlaceQuietHours,
                         onOpenCheckPlaceReminders = { navController.navigate(Routes.CHECK_PLACE_REMINDERS) },
-                        maskedSavedReadingKey = maskedSavedReadingKey,
-                        keyCheckState = keyCheckState,
-                        focusFlyerReadingTrigger = focusFlyerReadingTrigger,
-                        onSaveReadingKey = viewModel::saveReadingKey,
-                        onCheckReadingKey = viewModel::checkReadingKey,
-                        onRemoveReadingKey = viewModel::removeReadingKey,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable(Routes.SETTINGS_PRIVACY_DATA) {
+                    PrivacyAndDataSettingsScreen(
                         onClearAllData = viewModel::clearAllData,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
+
+                composable(Routes.SETTINGS_ABOUT) {
+                    AboutDatewiseSettingsScreen(
+                        onBack = { navController.popBackStack() },
                     )
                 }
 
@@ -732,11 +869,8 @@ private fun DatewiseMainApp(
             }
         },
         onSetItUp = {
-            focusFlyerReadingTrigger += 1
-            navController.navigate(Routes.SETTINGS) {
-                popUpTo(Routes.HOME) { saveState = true }
+            navController.navigate(Routes.SETTINGS_FLYER_READING) {
                 launchSingleTop = true
-                restoreState = true
             }
         },
         onTypeYourself = { viewModel.startManualEntry() },

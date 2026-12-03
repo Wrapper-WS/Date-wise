@@ -116,155 +116,42 @@ fun CheckRemindersScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
+                .padding(innerPadding),
             contentPadding = PaddingValues(
                 start = DatewiseDimens.ScreenMargin,
                 end = DatewiseDimens.ScreenMargin,
                 top = 8.dp,
-                bottom = 32.dp,
+                bottom = 28.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "alarm_checklist_card") {
-                DatewiseCard {
-                    AlarmCheckRow(
-                        title = "Notifications allowed",
-                        subtitle = if (readiness.notificationsAllowed) {
-                            "Ready"
+                AlarmReadinessChecklistCard(
+                    readiness = readiness,
+                    reminderScheduler = reminderScheduler,
+                    onRequestNotifications = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
-                            "Allow notifications so reminders can appear"
-                        },
-                        isReady = readiness.notificationsAllowed,
-                        actionLabel = "Allow",
-                        onFix = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                runCatching {
-                                    context.startActivity(reminderScheduler.buildNotificationSettingsIntent())
-                                }
-                            }
-                        },
-                        tag = "check_alarm_notifications",
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    AlarmCheckRow(
-                        title = "Alarms and reminders allowed",
-                        subtitle = if (readiness.exactAlarmsAllowed) {
-                            "Ready"
-                        } else {
-                            "Needed so alarms ring on the exact minute"
-                        },
-                        isReady = readiness.exactAlarmsAllowed,
-                        actionLabel = "Allow",
-                        onFix = {
                             runCatching {
-                                context.startActivity(reminderScheduler.buildExactAlarmSettingsIntent())
+                                context.startActivity(reminderScheduler.buildNotificationSettingsIntent())
                             }
-                        },
-                        tag = "check_alarm_exact",
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    AlarmCheckRow(
-                        title = "Full screen alerts allowed",
-                        subtitle = if (readiness.fullScreenAllowed) {
-                            "Ready"
-                        } else {
-                            "Lets the alarm screen appear over your lock screen"
-                        },
-                        isReady = readiness.fullScreenAllowed,
-                        actionLabel = "Allow",
-                        onFix = {
-                            runCatching {
-                                context.startActivity(reminderScheduler.buildFullScreenIntentSettingsIntent())
-                            }
-                        },
-                        tag = "check_alarm_fullscreen",
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    AlarmCheckRow(
-                        title = "Keep Datewise awake",
-                        subtitle = if (readiness.batteryUnrestricted) {
-                            "Ready"
-                        } else {
-                            "Stops battery saving from delaying alarms"
-                        },
-                        isReady = readiness.batteryUnrestricted,
-                        actionLabel = "Turn on",
-                        onFix = {
-                            runCatching {
-                                context.startActivity(reminderScheduler.buildBatterySettingsIntent())
-                            }
-                        },
-                        tag = "check_alarm_awake",
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    AlarmCheckRow(
-                        title = "Alarm volume",
-                        subtitle = if (!readiness.alarmVolumeZero) {
-                            "Ready"
-                        } else {
-                            stringResource(R.string.check_alarm_volume_zero)
-                        },
-                        isReady = !readiness.alarmVolumeZero,
-                        actionLabel = "Check again",
-                        onFix = {
-                            readiness = reminderScheduler.checkAlarmReadiness()
-                        },
-                        tag = "check_alarm_volume",
-                    )
-                }
+                        }
+                    },
+                    onRecheckVolume = {
+                        readiness = reminderScheduler.checkAlarmReadiness()
+                    },
+                )
             }
 
             // Plain note about Do Not Disturb
             item(key = "dnd_note_card") {
-                DatewiseCard {
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DoNotDisturbOn,
-                            contentDescription = null,
-                            tint = semantic.softText,
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .size(20.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.check_dnd_note),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = semantic.softText,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
+                AlarmDndNoteCard()
             }
 
             if (readiness.allReady) {
                 item(key = "everything_ready") {
-                    DatewiseCard(
-                        borderColor = semantic.free.copy(alpha = 0.5f),
-                        containerColor = semantic.free.copy(alpha = 0.12f),
-                        modifier = Modifier.testTag("check_reminders_ready_card"),
-                    ) {
-                        MeaningBadge(
-                            label = stringResource(R.string.place_check_ready),
-                            color = semantic.free,
-                            icon = Icons.Outlined.CheckCircle,
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Datewise is ready to ring like an alarm on time.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
+                    AlarmEverythingReadyCard()
                 }
             }
 
@@ -290,6 +177,146 @@ fun CheckRemindersScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun AlarmReadinessChecklistCard(
+    readiness: com.example.reminders.AlarmReadinessState,
+    reminderScheduler: ReminderScheduler,
+    onRequestNotifications: () -> Unit,
+    onRecheckVolume: () -> Unit,
+) {
+    val context = LocalContext.current
+    DatewiseCard {
+        AlarmCheckRow(
+            title = "Notifications allowed",
+            subtitle = if (readiness.notificationsAllowed) {
+                "Ready"
+            } else {
+                "Allow notifications so reminders can appear"
+            },
+            isReady = readiness.notificationsAllowed,
+            actionLabel = "Allow",
+            onFix = onRequestNotifications,
+            tag = "check_alarm_notifications",
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        AlarmCheckRow(
+            title = "Alarms and reminders allowed",
+            subtitle = if (readiness.exactAlarmsAllowed) {
+                "Ready"
+            } else {
+                "Needed so alarms ring on the exact minute"
+            },
+            isReady = readiness.exactAlarmsAllowed,
+            actionLabel = "Allow",
+            onFix = {
+                runCatching {
+                    context.startActivity(reminderScheduler.buildExactAlarmSettingsIntent())
+                }
+            },
+            tag = "check_alarm_exact",
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        AlarmCheckRow(
+            title = "Full screen alerts allowed",
+            subtitle = if (readiness.fullScreenAllowed) {
+                "Ready"
+            } else {
+                "Lets the alarm screen appear over your lock screen"
+            },
+            isReady = readiness.fullScreenAllowed,
+            actionLabel = "Allow",
+            onFix = {
+                runCatching {
+                    context.startActivity(reminderScheduler.buildFullScreenIntentSettingsIntent())
+                }
+            },
+            tag = "check_alarm_fullscreen",
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        AlarmCheckRow(
+            title = "Keep Datewise awake",
+            subtitle = if (readiness.batteryUnrestricted) {
+                "Ready"
+            } else {
+                "Stops battery saving from delaying alarms"
+            },
+            isReady = readiness.batteryUnrestricted,
+            actionLabel = "Turn on",
+            onFix = {
+                runCatching {
+                    context.startActivity(reminderScheduler.buildBatterySettingsIntent())
+                }
+            },
+            tag = "check_alarm_awake",
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        AlarmCheckRow(
+            title = "Alarm volume",
+            subtitle = if (!readiness.alarmVolumeZero) {
+                "Ready"
+            } else {
+                stringResource(R.string.check_alarm_volume_zero)
+            },
+            isReady = !readiness.alarmVolumeZero,
+            actionLabel = "Check again",
+            onFix = onRecheckVolume,
+            tag = "check_alarm_volume",
+        )
+    }
+}
+
+@Composable
+internal fun AlarmDndNoteCard() {
+    val semantic = DatewiseThemeTokens.semantic
+    DatewiseCard {
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.DoNotDisturbOn,
+                contentDescription = null,
+                tint = semantic.softText,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(20.dp),
+            )
+            Text(
+                text = stringResource(R.string.check_dnd_note),
+                style = MaterialTheme.typography.bodyMedium,
+                color = semantic.softText,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun AlarmEverythingReadyCard() {
+    val semantic = DatewiseThemeTokens.semantic
+    DatewiseCard(
+        borderColor = semantic.free.copy(alpha = 0.5f),
+        containerColor = semantic.free.copy(alpha = 0.12f),
+        modifier = Modifier.testTag("check_reminders_ready_card"),
+    ) {
+        MeaningBadge(
+            label = stringResource(R.string.place_check_ready),
+            color = semantic.free,
+            icon = Icons.Outlined.CheckCircle,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Datewise is ready to ring like an alarm on time.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
