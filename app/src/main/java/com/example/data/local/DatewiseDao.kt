@@ -27,8 +27,13 @@ interface EventDao {
     @Query("UPDATE events SET status = :status WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String)
 
-    @Query("UPDATE events SET deviceCalendarEventId = :calendarEventId WHERE id = :id")
-    suspend fun updateDeviceCalendarEventId(id: Long, calendarEventId: Long?)
+    @Query(
+        "UPDATE events SET calendarEventId = :calendarEventId, " +
+            "phoneCalendarId = :phoneCalendarId, " +
+            "deviceCalendarEventId = :calendarEventId " +
+            "WHERE id = :id",
+    )
+    suspend fun updateCalendarLink(id: Long, calendarEventId: Long?, phoneCalendarId: Long?)
 
     @Query("DELETE FROM events WHERE id = :id")
     suspend fun deleteEventById(id: Long)

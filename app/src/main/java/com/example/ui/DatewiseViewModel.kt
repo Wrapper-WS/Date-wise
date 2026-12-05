@@ -38,6 +38,7 @@ import com.example.data.prefs.ReminderStyle
 import com.example.data.prefs.SecureKeyMasker
 import com.example.data.prefs.SecureKeyStore
 import com.example.data.prefs.UserPreferences
+import com.example.domain.ClashDetector
 import com.example.domain.DateTimeFormatting
 import com.example.domain.ExternalBusySlot
 import com.example.places.GoogleMapsLinkParser
@@ -58,9 +59,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -184,8 +188,13 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    private val _externalBusySlots = MutableStateFlow<List<ExternalBusySlot>>(emptyList())
-    val externalBusySlots: StateFlow<List<ExternalBusySlot>> = _externalBusySlots.asStateFlow()
+    private val _rawExternalBusySlots = MutableStateFlow<List<ExternalBusySlot>>(emptyList())
+    val externalBusySlots: StateFlow<List<ExternalBusySlot>> = combine(
+        _rawExternalBusySlots,
+        events,
+    ) { rawSlots, currentEvents ->
+        ClashDetector.filterOutDatewiseCopies(rawSlots, currentEvents)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _writableCalendars = MutableStateFlow<List<DeviceCalendarOption>>(emptyList())
     val writableCalendars: StateFlow<List<DeviceCalendarOption>> = _writableCalendars.asStateFlow()
@@ -210,6 +219,7 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
 
     private val isForegroundReading = AtomicBoolean(false)
     private val isCheckingKey = AtomicBoolean(false)
+    private val calendarSyncMutex = Mutex()
 
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -259,7 +269,7 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
             PlaceSafetyCheckWorker.schedulePeriodicSafetyCheck(appContext)
         }
         runCatching { connectivityManager.registerDefaultNetworkCallback(networkCallback) }
-        refreshExternalCalendarIfEnabled()
+        refreshPhoneCalendarSyncOnResume()
         refreshWritableCalendarsIfAllowed()
         refreshPlaceReadiness()
     }
@@ -401,11 +411,7 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
     fun setCheckPhoneCalendarForClashes(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setCheckPhoneCalendarForClashes(enabled)
-            if (enabled) {
-                refreshExternalCalendarSlots()
-            } else {
-                _externalBusySlots.value = emptyList()
-            }
+            syncPhoneCalendarLinksAndRefresh()
         }
     }
 
@@ -414,6 +420,7 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
             prefsRepo.setAddEventsToPhoneCalendar(enabled)
             if (enabled) {
                 refreshWritableCalendars()
+                syncPhoneCalendarLinksAndRefresh(forceTidyUp = true)
             }
         }
     }
@@ -444,19 +451,76 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshExternalCalendarIfEnabled() {
         viewModelScope.launch {
-            val prefs = prefsRepo.getCurrentPreferences()
-            if (prefs.checkPhoneCalendarForClashes && phoneCalendarBridge.hasReadPermission()) {
-                refreshExternalCalendarSlots()
-            }
+            syncPhoneCalendarLinksAndRefresh()
         }
     }
 
-    private suspend fun refreshExternalCalendarSlots() {
-        val today = LocalDate.now()
-        _externalBusySlots.value = phoneCalendarBridge.loadBusySlotsForRange(
-            startDate = today.minusMonths(1),
-            endDate = today.plusMonths(6),
-        )
+    fun refreshPhoneCalendarSyncOnResume() {
+        viewModelScope.launch {
+            syncPhoneCalendarLinksAndRefresh()
+        }
+    }
+
+    private suspend fun syncPhoneCalendarLinksAndRefresh(forceTidyUp: Boolean = false) {
+        calendarSyncMutex.withLock {
+            val prefs = prefsRepo.getCurrentPreferences()
+            val hasRead = phoneCalendarBridge.hasReadPermission()
+
+            // Clear stale links when the user deleted a copy directly in the phone calendar app.
+            // Never automatically recreate a copy that the user deleted.
+            if (hasRead) {
+                val allEvents = scheduleRepo.getAllEventsOnce()
+                for (ev in allEvents) {
+                    val calId = ev.linkedCalendarEventId ?: continue
+                    if (!phoneCalendarBridge.eventExists(calId)) {
+                        scheduleRepo.updateCalendarLink(ev.id, null, null)
+                    }
+                }
+            }
+
+            // One-time tidy up (on next start after update, and whenever "Add my events" is turned on).
+            // Only links existing Datewise events to matching phone calendar copies; never creates or deletes.
+            if (hasRead && (!prefs.calendarLinkTidyDone || forceTidyUp)) {
+                val allEvents = scheduleRepo.getAllEventsOnce()
+                val unlinked = allEvents.filter { it.linkedCalendarEventId == null }
+                if (unlinked.isNotEmpty()) {
+                    val dates = unlinked.mapNotNull { DateTimeFormatting.parseLocalDate(it.startDate) }
+                    val minDate = dates.minOrNull()?.minusDays(7) ?: LocalDate.now().minusMonths(1)
+                    val maxDate = dates.maxOrNull()?.plusDays(7) ?: LocalDate.now().plusMonths(6)
+                    val rawSlots = phoneCalendarBridge.loadBusySlotsForRange(minDate, maxDate)
+
+                    val claimedCalendarIds = allEvents.mapNotNull { it.linkedCalendarEventId }.toMutableSet()
+                    for (ev in unlinked) {
+                        val availableSlots = rawSlots.filter {
+                            it.calendarEventId != null && it.calendarEventId !in claimedCalendarIds
+                        }
+                        val matched = ClashDetector.findMatchingPhoneCalendarCopy(ev, availableSlots)
+                        val matchedId = matched?.calendarEventId
+                        if (matchedId != null) {
+                            claimedCalendarIds.add(matchedId)
+                            scheduleRepo.updateCalendarLink(
+                                id = ev.id,
+                                calendarEventId = matchedId,
+                                phoneCalendarId = matched.calendarId,
+                            )
+                        }
+                    }
+                }
+                if (!prefs.calendarLinkTidyDone) {
+                    prefsRepo.setCalendarLinkTidyDone(true)
+                }
+            }
+
+            if (prefs.checkPhoneCalendarForClashes && hasRead) {
+                val today = LocalDate.now()
+                _rawExternalBusySlots.value = phoneCalendarBridge.loadBusySlotsForRange(
+                    startDate = today.minusMonths(1),
+                    endDate = today.plusMonths(6),
+                )
+            } else {
+                _rawExternalBusySlots.value = emptyList()
+            }
+        }
     }
 
     fun setReminderStyle(style: ReminderStyle) {
@@ -1010,17 +1074,36 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
                     reminderMorningOf = item.reminderMorningOf,
                     customReminderEpochMillis = item.customReminderEpochMillis,
                     ringLikeAlarm = item.ringLikeAlarm,
-                    deviceCalendarEventId = existing?.deviceCalendarEventId,
+                    deviceCalendarEventId = existing?.linkedCalendarEventId,
+                    calendarEventId = existing?.calendarEventId ?: existing?.deviceCalendarEventId,
+                    phoneCalendarId = existing?.phoneCalendarId,
                     createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                 )
                 val savedId = scheduleRepo.saveEvent(entity)
                 val persisted = entity.copy(id = savedId)
                 reminderScheduler.scheduleForEvent(persisted)
 
-                if (prefs.addEventsToPhoneCalendar && phoneCalendarBridge.hasWritePermission() && existing?.deviceCalendarEventId == null) {
-                    val calId = phoneCalendarBridge.insertEvent(persisted, prefs.selectedPhoneCalendarId)
-                    if (calId != null) {
-                        scheduleRepo.updateDeviceCalendarEventId(savedId, calId)
+                val existingCalId = existing?.linkedCalendarEventId
+                if (editingEventId == null) {
+                    if (prefs.addEventsToPhoneCalendar &&
+                        phoneCalendarBridge.hasWritePermission() &&
+                        persisted.eventStatus != EventStatus.NOT_GOING
+                    ) {
+                        val inserted = phoneCalendarBridge.insertEvent(persisted, prefs.selectedPhoneCalendarId)
+                        if (inserted != null) {
+                            scheduleRepo.updateCalendarLink(savedId, inserted.calendarEventId, inserted.calendarId)
+                        }
+                    }
+                } else if (existingCalId != null) {
+                    if (persisted.eventStatus == EventStatus.NOT_GOING) {
+                        phoneCalendarBridge.deleteEvent(existingCalId)
+                        scheduleRepo.updateCalendarLink(savedId, null, null)
+                    } else {
+                        val updated = phoneCalendarBridge.updateEvent(existingCalId, persisted)
+                        if (!updated) {
+                            // Never create a second copy if the copy could not be found or updated
+                            scheduleRepo.updateCalendarLink(savedId, null, null)
+                        }
                     }
                 }
                 lastSavedId = savedId
@@ -1032,6 +1115,7 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
             }
             _checkSession.value = null
             if (savedCount > 0) {
+                syncPhoneCalendarLinksAndRefresh()
                 val message = if (savedCount == 1) {
                     "1 event saved. Reminders are set."
                 } else {
@@ -1048,6 +1132,49 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
             scheduleRepo.updateStatus(event.id, newStatus)
             val updated = event.copy(status = newStatus.name)
             reminderScheduler.scheduleForEvent(updated)
+            if (newStatus == EventStatus.NOT_GOING) {
+                val calId = event.linkedCalendarEventId
+                if (calId != null) {
+                    phoneCalendarBridge.deleteEvent(calId)
+                    scheduleRepo.updateCalendarLink(event.id, null, null)
+                    syncPhoneCalendarLinksAndRefresh()
+                }
+            }
+        }
+    }
+
+    fun addEventToPhoneCalendar(event: EventEntity) {
+        viewModelScope.launch {
+            val fresh = scheduleRepo.getEventById(event.id) ?: return@launch
+            if (fresh.linkedCalendarEventId != null) return@launch
+            if (!phoneCalendarBridge.hasWritePermission()) return@launch
+
+            if (phoneCalendarBridge.hasReadPermission()) {
+                val startDate = DateTimeFormatting.parseLocalDate(fresh.startDate)
+                if (startDate != null) {
+                    val endDate = DateTimeFormatting.parseLocalDate(fresh.endDate) ?: startDate
+                    val candidates = phoneCalendarBridge.loadBusySlotsForRange(
+                        startDate = startDate.minusDays(1),
+                        endDate = endDate.plusDays(1),
+                    )
+                    val existingCopy = ClashDetector.findMatchingPhoneCalendarCopy(fresh, candidates)
+                    val existingCopyId = existingCopy?.calendarEventId
+                    if (existingCopyId != null) {
+                        scheduleRepo.updateCalendarLink(fresh.id, existingCopyId, existingCopy.calendarId)
+                        syncPhoneCalendarLinksAndRefresh()
+                        return@launch
+                    }
+                }
+            }
+
+            val prefs = prefsRepo.getCurrentPreferences()
+            val inserted = phoneCalendarBridge.insertEvent(fresh, prefs.selectedPhoneCalendarId)
+            if (inserted != null) {
+                scheduleRepo.updateCalendarLink(fresh.id, inserted.calendarEventId, inserted.calendarId)
+                syncPhoneCalendarLinksAndRefresh()
+            } else {
+                showNotice("Could not add to phone calendar.")
+            }
         }
     }
 
@@ -1077,8 +1204,9 @@ class DatewiseViewModel(application: Application) : AndroidViewModel(application
     fun deleteEvent(event: EventEntity) {
         viewModelScope.launch {
             reminderScheduler.cancelForEvent(event.id)
-            event.deviceCalendarEventId?.let { phoneCalendarBridge.deleteEvent(it) }
+            event.linkedCalendarEventId?.let { phoneCalendarBridge.deleteEvent(it) }
             scheduleRepo.deleteEvent(event.id)
+            syncPhoneCalendarLinksAndRefresh()
         }
     }
 

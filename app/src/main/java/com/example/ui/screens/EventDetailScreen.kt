@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -114,11 +119,22 @@ fun EventDetailScreen(
     onDelete: (EventEntity) -> Unit,
     showRemindNearPlace: Boolean = true,
     onRemindNearPlace: (EventEntity) -> Unit = {},
+    addEventsToPhoneCalendar: Boolean = false,
+    onAddToPhoneCalendar: (EventEntity) -> Unit = {},
 ) {
     val context = LocalContext.current
     val semantic = DatewiseThemeTokens.semantic
     var showZoomFlyer by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    val writeCalendarLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val granted = results[Manifest.permission.WRITE_CALENDAR] == true
+        if (granted && event != null) {
+            onAddToPhoneCalendar(event)
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -309,6 +325,45 @@ fun EventDetailScreen(
                             icon = Icons.Outlined.PersonOutline,
                             label = event.organizer,
                         )
+                    }
+                    if (event.linkedCalendarEventId != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.event_in_phone_calendar),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = semantic.softText,
+                            modifier = Modifier.testTag("event_detail_in_phone_calendar"),
+                        )
+                    } else if (addEventsToPhoneCalendar && event.eventStatus != EventStatus.NOT_GOING) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        TextButton(
+                            onClick = {
+                                val hasWrite = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.WRITE_CALENDAR,
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasWrite) {
+                                    onAddToPhoneCalendar(event)
+                                } else {
+                                    writeCalendarLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_CALENDAR,
+                                            Manifest.permission.WRITE_CALENDAR,
+                                        ),
+                                    )
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("event_detail_add_to_phone_calendar"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.event_add_to_phone_calendar),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
             }

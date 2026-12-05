@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.Flow
         PlaceReminderEntity::class,
         SavedPlaceEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class DatewiseDatabase : RoomDatabase() {
@@ -80,6 +80,14 @@ abstract class DatewiseDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE events ADD COLUMN calendarEventId INTEGER")
+                db.execSQL("ALTER TABLE events ADD COLUMN phoneCalendarId INTEGER")
+                db.execSQL("UPDATE events SET calendarEventId = deviceCalendarEventId WHERE deviceCalendarEventId IS NOT NULL")
+            }
+        }
+
         @Volatile
         private var instance: DatewiseDatabase? = null
 
@@ -90,7 +98,7 @@ abstract class DatewiseDatabase : RoomDatabase() {
                     DatewiseDatabase::class.java,
                     "datewise.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }
@@ -120,8 +128,8 @@ class LocalScheduleRepository(
     suspend fun updateStatus(id: Long, status: EventStatus) =
         eventDao.updateStatus(id, status.name)
 
-    suspend fun updateDeviceCalendarEventId(id: Long, calendarEventId: Long?) =
-        eventDao.updateDeviceCalendarEventId(id, calendarEventId)
+    suspend fun updateCalendarLink(id: Long, calendarEventId: Long?, phoneCalendarId: Long?) =
+        eventDao.updateCalendarLink(id, calendarEventId, phoneCalendarId)
 
     suspend fun deleteEvent(id: Long) = eventDao.deleteEventById(id)
 

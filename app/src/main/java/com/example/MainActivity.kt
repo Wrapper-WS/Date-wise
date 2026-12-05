@@ -314,6 +314,7 @@ private fun DatewiseMainApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPlaceReadiness()
+                viewModel.refreshPhoneCalendarSyncOnResume()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -786,6 +787,8 @@ private fun DatewiseMainApp(
                         onDelete = { ev -> viewModel.deleteEvent(ev) },
                         showRemindNearPlace = viewModel.placeRemindersSupported,
                         onRemindNearPlace = { ev -> viewModel.startPlaceReminderFromEvent(ev) },
+                        addEventsToPhoneCalendar = preferences.addEventsToPhoneCalendar,
+                        onAddToPhoneCalendar = viewModel::addEventToPhoneCalendar,
                     )
                 }
 

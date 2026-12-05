@@ -51,6 +51,7 @@ data class UserPreferences(
     val alarmVibrate: Boolean = true,
     val alarmSnoozeMinutes: Int = 10,
     val alarmRingAgainIfMissed: Boolean = true,
+    val calendarLinkTidyDone: Boolean = false,
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -82,6 +83,7 @@ class PreferencesRepository(private val context: Context) {
         val ALARM_VIBRATE = booleanPreferencesKey("alarm_vibrate")
         val ALARM_SNOOZE_MINUTES = intPreferencesKey("alarm_snooze_minutes")
         val ALARM_RING_AGAIN_IF_MISSED = booleanPreferencesKey("alarm_ring_again_if_missed")
+        val CALENDAR_LINK_TIDY_DONE = booleanPreferencesKey("calendar_link_tidy_v1_done")
     }
 
     val preferences: Flow<UserPreferences> = context.datewiseDataStore.data.map { prefs ->
@@ -116,6 +118,7 @@ class PreferencesRepository(private val context: Context) {
             alarmVibrate = prefs[Keys.ALARM_VIBRATE] ?: true,
             alarmSnoozeMinutes = (prefs[Keys.ALARM_SNOOZE_MINUTES] ?: 10).coerceIn(5, 15),
             alarmRingAgainIfMissed = prefs[Keys.ALARM_RING_AGAIN_IF_MISSED] ?: true,
+            calendarLinkTidyDone = prefs[Keys.CALENDAR_LINK_TIDY_DONE] ?: false,
         )
     }
 
@@ -220,5 +223,9 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAlarmRingAgainIfMissed(enabled: Boolean) {
         context.datewiseDataStore.edit { it[Keys.ALARM_RING_AGAIN_IF_MISSED] = enabled }
+    }
+
+    suspend fun setCalendarLinkTidyDone(done: Boolean) {
+        context.datewiseDataStore.edit { it[Keys.CALENDAR_LINK_TIDY_DONE] = done }
     }
 }

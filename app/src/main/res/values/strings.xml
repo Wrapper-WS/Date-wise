@@ -186,6 +186,8 @@
     <!-- Settings & Calendar (Approved Wording) -->
     <string name="settings_phone_cal_clash">Also check my phone calendar for clashes</string>
     <string name="settings_phone_cal_add">Add my events to my phone calendar</string>
+    <string name="event_in_phone_calendar">Also in your phone calendar</string>
+    <string name="event_add_to_phone_calendar">Add to phone calendar</string>
     <string name="settings_clear_data">This removes every event from this phone.</string>
     <string name="settings_clear_confirm_title">Clear all your data?</string>
     <string name="settings_clear_confirm">This removes every event, place and waiting item from this phone.</string>

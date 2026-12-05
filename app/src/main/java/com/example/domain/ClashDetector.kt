@@ -2,10 +2,12 @@ package com.example.domain
 
 import com.example.data.local.EventEntity
 import com.example.data.local.EventStatus
+import com.example.reminders.PhoneCalendarBridge
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.temporal.ChronoUnit
 
 enum class ClashSeverity {
     CLASH,
@@ -29,6 +31,10 @@ data class ExternalBusySlot(
     val startTime: LocalTime,
     val endTime: LocalTime,
     val allDay: Boolean,
+    val calendarEventId: Long? = null,
+    val calendarId: Long? = null,
+    val description: String = "",
+    val endDate: LocalDate = startDate,
 )
 
 data class DayAvailability(
@@ -69,6 +75,104 @@ object ClashDetector {
 
     private const val DEFAULT_DURATION_HOURS = 2L
 
+    fun normalizeTitle(raw: String): String =
+        raw.lowercase().filter { !it.isWhitespace() }
+
+    /**
+     * Leaves out any phone calendar entry that is a copy created/linked by Datewise:
+     * 1) its id matches a saved calendarEventId;
+     * 2) its notes contain the "Added by Datewise" marker;
+     * 3) it has the same title (ignoring capitals and spaces), same start, and same end
+     *    as a saved Datewise event.
+     */
+    fun filterOutDatewiseCopies(
+        externalSlots: List<ExternalBusySlot>,
+        datewiseEvents: List<EventEntity>,
+    ): List<ExternalBusySlot> {
+        if (externalSlots.isEmpty()) return emptyList()
+        return externalSlots.filterNot { slot -> isDatewiseCopy(slot, datewiseEvents) }
+    }
+
+    fun isDatewiseCopy(
+        slot: ExternalBusySlot,
+        datewiseEvents: List<EventEntity>,
+    ): Boolean {
+        if (PhoneCalendarBridge.containsDatewiseMarker(slot.description)) {
+            return true
+        }
+        val slotCalId = slot.calendarEventId
+        if (slotCalId != null && datewiseEvents.any { it.linkedCalendarEventId == slotCalId }) {
+            return true
+        }
+        val normalizedSlotTitle = normalizeTitle(slot.title)
+        if (normalizedSlotTitle.isEmpty()) return false
+        return datewiseEvents.any { ev ->
+            matchesEventIdentity(slot, normalizedSlotTitle, ev)
+        }
+    }
+
+    /**
+     * Finds a matching phone calendar entry for an unlinked Datewise event using rule 2.
+     * Used during tidy-up and before inserting to avoid creating duplicate copies.
+     */
+    fun findMatchingPhoneCalendarCopy(
+        event: EventEntity,
+        candidates: List<ExternalBusySlot>,
+    ): ExternalBusySlot? {
+        if (candidates.isEmpty()) return null
+
+        val linkedId = event.linkedCalendarEventId
+        if (linkedId != null) {
+            candidates.firstOrNull { it.calendarEventId == linkedId }?.let { return it }
+        }
+
+        if (event.id > 0L) {
+            candidates.firstOrNull { slot ->
+                PhoneCalendarBridge.extractDatewiseEventId(slot.description) == event.id
+            }?.let { return it }
+        }
+
+        val normalizedTitle = normalizeTitle(event.title)
+        if (normalizedTitle.isNotEmpty()) {
+            candidates.firstOrNull { slot ->
+                matchesEventIdentity(slot, normalizedTitle, event)
+            }?.let { return it }
+
+            // Marker without explicit numeric id matching same normalized title
+            candidates.firstOrNull { slot ->
+                PhoneCalendarBridge.containsDatewiseMarker(slot.description) &&
+                    PhoneCalendarBridge.extractDatewiseEventId(slot.description) == null &&
+                    normalizeTitle(slot.title) == normalizedTitle
+            }?.let { return it }
+        }
+
+        return null
+    }
+
+    private fun matchesEventIdentity(
+        slot: ExternalBusySlot,
+        normalizedSlotTitle: String,
+        ev: EventEntity,
+    ): Boolean {
+        if (normalizeTitle(ev.title) != normalizedSlotTitle) return false
+        val evStartDate = DateTimeFormatting.parseLocalDate(ev.startDate) ?: return false
+        val evEndDate = DateTimeFormatting.parseLocalDate(ev.endDate)
+            ?.takeIf { !it.isBefore(evStartDate) }
+            ?: evStartDate
+
+        if (slot.allDay && ev.allDay) {
+            return slot.startDate == evStartDate && slot.effectiveEndDate == evEndDate
+        }
+        if (!slot.allDay && !ev.allDay) {
+            val evInterval = buildInterval(evStartDate, ev.startTime, ev.endDate, ev.endTime, allDay = false)
+            val slotStart = LocalDateTime.of(slot.startDate, slot.startTime).truncatedTo(ChronoUnit.MINUTES)
+            val slotEnd = LocalDateTime.of(slot.effectiveEndDate, slot.endTime).truncatedTo(ChronoUnit.MINUTES)
+            return slotStart == evInterval.first.truncatedTo(ChronoUnit.MINUTES) &&
+                slotEnd == evInterval.second.truncatedTo(ChronoUnit.MINUTES)
+        }
+        return false
+    }
+
     fun evaluateCandidate(
         title: String,
         startDateIso: String,
@@ -86,6 +190,8 @@ object ClashDetector {
                 severity = ClashSeverity.FREE,
                 message = "You are free on this day.",
             )
+
+        val filteredExternal = filterOutDatewiseCopies(externalSlots, existingEvents)
 
         val activeEvents = existingEvents.filter { ev ->
             ev.id != excludeEventId && ev.eventStatus != EventStatus.NOT_GOING
@@ -125,24 +231,19 @@ object ClashDetector {
                     add(DaySlot(ev.title, timeLabel, interval, isFromPhoneCalendar = false))
                 }
             }
-            externalSlots.forEach { slot ->
-                if (slot.startDate == candidateDate) {
-                    val startDt = if (slot.allDay) {
-                        slot.startDate.atStartOfDay()
+            filteredExternal.forEach { slot ->
+                if (slotCoversDate(slot, candidateDate)) {
+                    val interval = slotIntervalForDate(slot, candidateDate)
+                    val timeLabel = if (slot.allDay) {
+                        "all day"
                     } else {
-                        LocalDateTime.of(slot.startDate, slot.startTime)
+                        DateTimeFormatting.formatTime(interval.first.toLocalTime())
                     }
-                    val endDt = if (slot.allDay) {
-                        slot.startDate.atTime(23, 59)
-                    } else {
-                        LocalDateTime.of(slot.startDate, slot.endTime)
-                    }
-                    val timeLabel = if (slot.allDay) "all day" else DateTimeFormatting.formatTime(slot.startTime)
                     add(
                         DaySlot(
                             title = slot.title.ifBlank { "Phone calendar event" },
                             timeLabel = timeLabel,
-                            interval = startDt to endDt,
+                            interval = interval,
                             isFromPhoneCalendar = true,
                         ),
                     )
@@ -227,7 +328,8 @@ object ClashDetector {
             !date.isBefore(start) && !date.isAfter(end)
         }
         val active = dayEvents.filter { it.eventStatus != EventStatus.NOT_GOING }
-        val matchingExternal = externalSlots.filter { it.startDate == date }
+        val filteredExternal = filterOutDatewiseCopies(externalSlots, allEvents)
+        val matchingExternal = filteredExternal.filter { slotCoversDate(it, date) }
 
         if (active.isEmpty() && matchingExternal.isEmpty()) {
             return DayAvailability(
@@ -245,9 +347,7 @@ object ClashDetector {
                 add(buildInterval(start, ev.startTime, ev.endDate, ev.endTime, ev.allDay))
             }
             matchingExternal.forEach { slot ->
-                val startDt = if (slot.allDay) date.atStartOfDay() else LocalDateTime.of(date, slot.startTime)
-                val endDt = if (slot.allDay) date.atTime(23, 59) else LocalDateTime.of(date, slot.endTime)
-                add(startDt to endDt)
+                add(slotIntervalForDate(slot, date))
             }
         }
 
@@ -300,7 +400,8 @@ object ClashDetector {
             }
         }
         if (hasLocalTodayOrFuture) return true
-        return externalSlots.any { !it.startDate.isBefore(today) }
+        val filteredExternal = filterOutDatewiseCopies(externalSlots, allEvents)
+        return filteredExternal.any { !it.effectiveEndDate.isBefore(today) }
     }
 
     /**
@@ -318,10 +419,11 @@ object ClashDetector {
             return "$dateLabel: You are free all day."
         }
         val activeLocal = availability.activeEvents.filter { it.eventStatus != EventStatus.NOT_GOING }
-        val totalCount = activeLocal.size + externalSlots.count { it.startDate == date }
+        val matchingExternal = availability.externalEvents
+        val totalCount = activeLocal.size + matchingExternal.size
         val countWord = if (totalCount == 1) "1 event" else "$totalCount events"
 
-        val hasAllDay = activeLocal.any { it.allDay } || externalSlots.any { it.startDate == date && it.allDay }
+        val hasAllDay = activeLocal.any { it.allDay } || matchingExternal.any { it.allDay }
         if (hasAllDay) {
             return "$dateLabel: you have $countWord. Busy all day."
         }
@@ -331,7 +433,9 @@ object ClashDetector {
                 val start = DateTimeFormatting.parseLocalDate(ev.startDate) ?: date
                 add(buildInterval(start, ev.startTime, ev.endDate, ev.endTime, ev.allDay).second.toLocalTime())
             }
-            externalSlots.filter { it.startDate == date }.forEach { add(it.endTime) }
+            matchingExternal.forEach { slot ->
+                add(slotIntervalForDate(slot, date).second.toLocalTime())
+            }
         }.maxOrNull()
 
         return if (latestEnd != null && latestEnd.isBefore(LocalTime.of(22, 0))) {
@@ -339,6 +443,27 @@ object ClashDetector {
         } else {
             "$dateLabel: you have $countWord. ${availability.summaryText}"
         }
+    }
+
+    private val ExternalBusySlot.effectiveEndDate: LocalDate
+        get() = if (endDate.isBefore(startDate)) startDate else endDate
+
+    private fun slotCoversDate(slot: ExternalBusySlot, date: LocalDate): Boolean =
+        !date.isBefore(slot.startDate) && !date.isAfter(slot.effectiveEndDate)
+
+    private fun slotIntervalForDate(
+        slot: ExternalBusySlot,
+        date: LocalDate,
+    ): Pair<LocalDateTime, LocalDateTime> {
+        if (slot.allDay) {
+            return date.atStartOfDay() to date.atTime(23, 59)
+        }
+        val startTimeOnDate = if (date.isAfter(slot.startDate)) LocalTime.MIDNIGHT else slot.startTime
+        val endTimeOnDate = if (date.isBefore(slot.effectiveEndDate)) LocalTime.of(23, 59) else slot.endTime
+        val startDt = LocalDateTime.of(date, startTimeOnDate)
+        val candidateEnd = LocalDateTime.of(date, endTimeOnDate)
+        val endDt = if (candidateEnd.isAfter(startDt)) candidateEnd else date.atTime(23, 59)
+        return startDt to endDt
     }
 
     private fun buildInterval(

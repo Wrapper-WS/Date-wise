@@ -74,8 +74,13 @@ data class EventEntity(
     val customReminderEpochMillis: Long? = null,
     val ringLikeAlarm: Boolean = true,
     val deviceCalendarEventId: Long? = null,
+    val calendarEventId: Long? = null,
+    val phoneCalendarId: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
 ) {
+    val linkedCalendarEventId: Long?
+        get() = calendarEventId ?: deviceCalendarEventId
+
     val eventStatus: EventStatus
         get() = EventStatus.fromString(status)
 
